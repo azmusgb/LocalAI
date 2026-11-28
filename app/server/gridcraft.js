@@ -20,31 +20,25 @@ function createGridcraft(ctx) {
     const code = e?.cause?.code || '';
     json(res, 502, { ok: false, error: `${unavailable}${code ? ` (${code})` : ''}` });
   }
+  // What the bridge's /health and /artcraft answers become, for the page routes and the contract reads alike.
+  // Only what the UI shows: the bridge also reports host file paths.
+  const healthFields = data => ({ ok: data.ok === true, gridcraftConnected: data.gridcraftConnected === true, ...(data.model ? { model: String(data.model) } : {}) });
+  const artcraftFields = d => ({ ok: true, installed: d.installed === true, running: d.running === true, version: typeof d.version === 'string' ? d.version.slice(0, 40) : null });
   async function apiGridcraftHealth(req, res) {
     try {
       const r = await bridgeFetch('/health', { cache: 'no-store' }, 4000);
-      const data = await bridgeJson(r, {});
-      // Only what the UI shows: the bridge also reports host file paths.
-      json(res, r.ok ? 200 : 502, { ok: r.ok && data.ok === true, gridcraftConnected: data.gridcraftConnected === true, ...(data.model ? { model: String(data.model) } : {}) });
+      const fields = healthFields(await bridgeJson(r, {}));
+      json(res, r.ok ? 200 : 502, { ...fields, ok: r.ok && fields.ok });
     } catch (e) {
       bridgeFailure(res, e);
     }
   }
   // For Agent World (GET /api/world, app/world.js caches it 15 s): bridge is whether the host bridge answered ok, excel
   // whether GridCraft (Excel) is open there, null when the bridge didn't say. Never throws; nothing else is passed on.
-  async function bridgeHealth() {
-    try {
-      const r = await bridgeFetch('/health', { cache: 'no-store' }, 4000);
-      const data = await bridgeJson(r, {});
-      const ok = r.ok && data?.ok === true;
-      return { bridge: ok, excel: ok ? data.gridcraftConnected === true : null };
-    } catch {
-      return { bridge: false, excel: null };
-    }
-  }
-  // For the contract reads (app/server/contract.js): the bridge's health and ArtCraft's status, each throwing with the
-  // reason when the bridge did not answer, answered an error or sent something unreadable, so the caller can tell a failed
-  // read from a bridge that answered "not connected". Same calls and fields as the two routes above, shorter deadlines.
+  const bridgeHealth = () => gridcraftHealthRead(4000).then(h => ({ bridge: h.ok, excel: h.ok ? h.gridcraftConnected : null }), () => ({ bridge: false, excel: null }));
+  // For the contract reads (app/server/contract.js), which pass each one its deadline: the bridge's health and ArtCraft's
+  // status, each throwing with the reason when the bridge did not answer, answered an error or sent something unreadable,
+  // so the caller can tell a failed read from a bridge that answered "not connected".
   const bridgeReadError = (e, who) => bridgeTimedOut(e) ? new Error(`${who} took too long to answer`) : new Error(`${who} unavailable${e?.cause?.code ? ` (${e.cause.code})` : ''}`);
   async function bridgeRead(pathname, who, timeoutMs) {
     let r, data;
@@ -53,14 +47,11 @@ function createGridcraft(ctx) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(`${who} answered with something unreadable`);
     return data;
   }
-  async function gridcraftHealthRead(timeoutMs = 4000) {
-    const data = await bridgeRead('/health', 'GridCraft bridge', timeoutMs);
-    return { ok: data.ok === true, gridcraftConnected: data.gridcraftConnected === true, ...(data.model ? { model: String(data.model) } : {}) };
-  }
-  async function artcraftStatusRead(timeoutMs = 5000) {
+  const gridcraftHealthRead = async timeoutMs => healthFields(await bridgeRead('/health', 'GridCraft bridge', timeoutMs));
+  async function artcraftStatusRead(timeoutMs) {
     const d = await bridgeRead('/artcraft', 'Windows computer bridge', timeoutMs);
     if (!d.ok) throw new Error(String(d.error || 'The bridge did not report ArtCraft').slice(0, 300));
-    return { ok: true, installed: d.installed === true, running: d.running === true, version: typeof d.version === 'string' ? d.version.slice(0, 40) : null };
+    return artcraftFields(d);
   }
   // A request's record: what was asked, in which mode, and what it changed (the agent's journal), so the page can show the
   // changes and the owner can keep or discard a Review request later, also from another device.
@@ -362,7 +353,7 @@ function createGridcraft(ctx) {
       const r = await bridgeFetch('/artcraft', { cache: 'no-store' }, 20000);
       const d = await bridgeJson(r, {});
       if (!r.ok || !d.ok) return json(res, 502, { ok: false, error: String(d.error || `Bridge returned HTTP ${r.status}`).slice(0, 300) });
-      json(res, 200, { ok: true, installed: d.installed === true, running: d.running === true, version: typeof d.version === 'string' ? d.version.slice(0, 40) : null });
+      json(res, 200, artcraftFields(d));
     } catch (e) {
       bridgeFailure(res, e, 'The Windows computer', 'Windows computer bridge unavailable');
     }
@@ -386,9 +377,8 @@ function createGridcraft(ctx) {
   // never sends the display a request. printer is null when no token is set.
   async function workshopStatusRead() {
     const printer = workshopPrinter.current();
-    const status = await workshop.workshopStatus();
+    const [status, cam] = await Promise.all([workshop.workshopStatus(), workshop.cameraStatus()]);
     if (printer?.access === 'ok') status.signIn = true; // the token only exists on firmware that has the sign-in
-    const cam = await workshop.cameraStatus();
     // codeAccess: whether the card offers Show sign-in code (LOCALAI_WORKSHOP_CODE_TOKEN set); never the token itself.
     return {
       ...status,

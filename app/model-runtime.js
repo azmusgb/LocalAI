@@ -45,13 +45,14 @@ function loadedModel(value) {
   };
 }
 
+// The named models of an Ollama /api/tags or /api/ps reply; a reply with no list is an empty one.
+const namedModels = (payload, shape) => (Array.isArray(payload?.models) ? payload.models : []).map(shape).filter(item => item.name);
+const installedList = tagsPayload => namedModels(tagsPayload, installedModel);
+const loadedList = psPayload => namedModels(psPayload, loadedModel);
+
 function buildRuntimeSnapshot(tagsPayload, psPayload, defaultModel, runtimeError = null) {
-  const installed = (Array.isArray(tagsPayload?.models) ? tagsPayload.models : [])
-    .map(installedModel)
-    .filter(item => item.name);
-  const loaded = (Array.isArray(psPayload?.models) ? psPayload.models : [])
-    .map(loadedModel)
-    .filter(item => item.name);
+  const installed = installedList(tagsPayload);
+  const loaded = loadedList(psPayload);
   const loadedByName = new Map(loaded.map(item => [item.name, item]));
   const models = installed.map(item => ({
     ...item,
@@ -102,7 +103,9 @@ async function loadOllamaModelRuntime({ baseUrl, fetchWithTimeout, defaultModel,
 
 module.exports = {
   buildRuntimeSnapshot,
+  installedList,
   installedModel,
+  loadedList,
   loadedModel,
   loadOllamaModelRuntime,
   readJson

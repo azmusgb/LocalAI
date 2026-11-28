@@ -52,11 +52,13 @@ test('a new stylesheet starts at zero', t => {
 // inline per marker), --p the replay's position (ui.js), --pull and --pull-top the pull-to-refresh distance and the
 // bar's measured bottom (components.js), --cmdk-vh and --cmdk-kb the palette's visual viewport and keyboard height
 // (app.js), --aw-y the sheet's dragged or snapped offset, --aw-top and --aw-bottom the measured header and tab bar (ui.js).
+// --shell-bar and --shell-nav are the phone header's and tab bar's measured heights (ui.js), which grow with the text size:
+// the page strip sticks under the one and Chat's composer sits on the other.
 test('the allow list is Agent World\'s and Main Street\'s canvas art, and the per-instance names', () => {
   const allow = JSON.parse(fs.readFileSync(path.join(ROOT, '.kit-literals-allow.json'), 'utf8'));
   assert.deepEqual(allow.files, ['app/public/street/**', 'app/public/aw/**']);
   assert.deepEqual(allow.names, ['--sev', '--heat', '--band', '--atlas-*', '--progress', '--home-*', '--run-vv*', '--ray', '--c', '--p', '--pull', '--pull-top', '--cmdk-kb', '--cmdk-vh',
-    '--aw-y', '--aw-top', '--aw-bottom']);
+    '--aw-y', '--aw-top', '--aw-bottom', '--shell-bar', '--shell-nav']);
 });
 
 test('local CI runs the check as a step beside Kit drift', () => {
