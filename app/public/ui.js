@@ -16,7 +16,7 @@ window.LocalAIKit=Object.freeze({icon,statusBadge,badgeHtml,esc});
 let catalog=[],selected='ux_analyst',source=null,currentMission=null,history=[],activeInspectorId='';
 const $=id=>document.getElementById(id);
 // One shared mission EventSource per tab; agent-world-city.js, later in this file, subscribes to it too.
-const missionStream=window.LocalAIMissionStream||(window.LocalAIMissionStream=(()=>{
+const missionStream=window.LocalAIMissionStream=(()=>{
  // Open only while Missions is on screen and the tab is visible: nothing else shows live mission state, and a stream
  // held open on every page keeps phones' connections awake and the page from ever going network-idle. Each (re)open
  // calls subscribers' onOpen, so they refetch what happened while it was closed.
@@ -27,7 +27,7 @@ const missionStream=window.LocalAIMissionStream||(window.LocalAIMissionStream=((
  function sync(){if(subs.size&&wanted())open();else close()}
  function watch(){const v=document.getElementById('agents');if(v)new MutationObserver(sync).observe(v,{attributes:true,attributeFilter:['class']});document.addEventListener('visibilitychange',sync);sync()}
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',watch,{once:true});else watch();
- return{subscribe(onMessage,onError,onOpen){const sub={onMessage,onError,onOpen};subs.add(sub);try{sync()}catch(e){subs.delete(sub);throw e}return()=>{subs.delete(sub);sync()}},isOpen:()=>!!es}})());
+ return{subscribe(onMessage,onError,onOpen){const sub={onMessage,onError,onOpen};subs.add(sub);try{sync()}catch(e){subs.delete(sub);throw e}return()=>{subs.delete(sub);sync()}},isOpen:()=>!!es}})();
 const esc=LocalAIKit.esc;
 async function req(u,o){const r=await fetch(u,o),j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||('HTTP '+r.status));return j}
 function notice(kind,text,actions=''){const el=$('agentInlineNotice');if(!el)return;el.dataset.kind=kind||'info';el.innerHTML='<div><strong>'+esc(kind==='error'?'Needs attention':kind==='success'?'Complete':'Status')+'</strong><span>'+esc(text)+'</span></div>'+actions;el.hidden=false}
@@ -984,7 +984,10 @@ const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>[...r.querySelecto
 let allButtons=new Map();
 // Home's Needs-you count for the bell. Heard from the start: the bell is built on load, and on a slow load Home's count
 // came first and the bell said "checking" for good (25 Nov). The last count is painted when the bell is built.
-let bellLast,paintBell=()=>{};window.addEventListener('localai:needs-count',e=>paintBell(bellLast=e.detail));
+// Not read yet: checking, no badge; a failed read: "?". Never "nothing waiting" (A28). detail: {n} or {state}.
+const BELL={checking:'Needs you, checking',unavailable:"Needs you, couldn't check"};let bellLast;
+const paintBell=d=>{const bell=q('#uxInboxBtn');if(!bell||!d)return;const s=BELL[d.state]?d.state:'ok',n=Math.max(0,Number(d.n)||0);bell.dataset.state=s;bell.dataset.empty=String(s==='checking'||(s==='ok'&&n===0));q('#uxInboxCount').textContent=s==='ok'?String(n):s==='unavailable'?'?':'';bell.setAttribute('aria-label',s!=='ok'?BELL[s]:n?`Needs you, ${n} waiting`:'Needs you, nothing waiting')};
+window.addEventListener('localai:needs-count',e=>paintBell(bellLast=e.detail));
 // Sprite icons (index.html) for the phone header and tab bar; decorative, every button also has a text label.
 const icon=(name,cls)=>window.LocalAIKit?.icon(name,cls)||'';
 
@@ -1049,9 +1052,7 @@ function buildContext(){
  // The bell (navigation update, 2 Nov): one place on every page, its badge the number Home's Needs you shows (home.js
  // sends it from any page); it opens Home at Needs you. The Inbox is history, with no badge of its own.
  const bell=q('#uxInboxBtn');
- // Not read yet: checking, no badge; a failed read: "?". Never "nothing waiting" (A28). detail: {n} or {state}.
- const BELL={checking:'Needs you, checking',unavailable:"Needs you, couldn't check"};
- paintBell=d=>{if(!bell||!d)return;const s=BELL[d.state]?d.state:'ok',n=Math.max(0,Number(d.n)||0);bell.dataset.state=s;bell.dataset.empty=String(s==='checking'||(s==='ok'&&n===0));q('#uxInboxCount').textContent=s==='ok'?String(n):s==='unavailable'?'?':'';bell.setAttribute('aria-label',s!=='ok'?BELL[s]:n?`Needs you, ${n} waiting`:'Needs you, nothing waiting')}; paintBell(bellLast);
+ paintBell(bellLast);
  bell?.addEventListener('click',()=>{navigate('home');requestAnimationFrame(()=>requestAnimationFrame(()=>{const sec=q('#homeNeedsYou'),h=q('#homeNeedsTitle');if(!sec||sec.hidden||!h)return;h.setAttribute('tabindex','-1');h.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});h.focus({preventScroll:true})}))});
 }
 // Agent World's ⋯ menu as an icon in the phone header (its heading is hidden behind the city). It sits beside Search and
@@ -1063,7 +1064,7 @@ function buildPageStrip(){
  const bar=q('#uxContextBar');if(!bar||q('#uxPageStrip'))return;
  const strip=document.createElement('nav');strip.id='uxPageStrip';strip.className='ux-page-strip';strip.setAttribute('aria-label','Pages in this section');
  bar.after(strip);
- if(window.ResizeObserver)new ResizeObserver(()=>{strip.style.top=bar.offsetHeight+'px'}).observe(bar);
+ if(window.ResizeObserver)new ResizeObserver(()=>{document.documentElement.style.setProperty('--shell-bar',bar.offsetHeight+'px')}).observe(bar);
  strip.addEventListener('scroll',()=>fadeStrip(strip),{passive:true});window.addEventListener('resize',()=>fadeStrip(strip),{passive:true});
  strip.addEventListener('click',e=>{const b=e.target.closest('[data-strip-view]');if(b)navigate(b.dataset.stripView)});
 }
@@ -1104,7 +1105,7 @@ function buildMobile(){
  const nav=document.createElement('div');nav.id='uxMobileNav';nav.className='ux-mobile-nav';nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Primary navigation');
  DOMAINS.forEach(d=>{const b=document.createElement('button');b.type='button';b.dataset.domain=d.id;b.innerHTML='<b>'+icon(d.icon)+'</b><span>'+d.label+'</span>';b.addEventListener('click',()=>navigate(d.defaultView));nav.appendChild(b)});
  document.body.append(nav);
- if(window.ResizeObserver)new ResizeObserver(()=>{const h=nav.offsetHeight;qa('.composer-wrap').forEach(w=>{w.style.bottom=h?h+'px':'';const c=w.closest('.chat-shell');if(c)c.style.minHeight=h?'calc(100svh - '+(h+147)+'px)':''})}).observe(nav);
+ if(window.ResizeObserver)new ResizeObserver(()=>{const h=nav.offsetHeight,s=document.documentElement.style;if(h)s.setProperty('--shell-nav',h+'px');else s.removeProperty('--shell-nav')}).observe(nav);
 }
 // Page-open counter (D5): each page change is reported once, after a short pause, never the same page twice in a row.
 // Fire-and-forget: a failure is silent and never touches navigation. A tab reports as itself (its registry id).

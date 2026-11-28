@@ -15,6 +15,8 @@ async function check(name, fn) {
   try { await fn(); console.log('PASS', name); } catch (error) { failures.push(`${name}: ${error.message}`); console.error('FAIL', name, error.message); }
 }
 
+const fulfil = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+
 const HOUR = 3600e3, NOW = Date.now();
 let seq = 0;
 // A /api/runs list item the way the server sends it: the run plus `card`.
@@ -255,7 +257,6 @@ await check('the bell says checking until Needs you is read, couldn\'t check whe
   const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: desk });
   await ctx.addInitScript(() => { try { localStorage.setItem('localai.firstRun.done', '1'); } catch {} });
   const page = await ctx.newPage();
-  const fulfil = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route(u => ['/api/approvals', '/api/activity'].includes(u.pathname), r => fulfil(r, { items: [] }));
   await page.route(u => u.pathname === '/api/home/hub-needs', r => fulfil(r, { items: null }));
   await page.route(u => u.pathname === '/api/improve/items', r => fulfil(r, { items: [], signals: [] }));
@@ -314,7 +315,6 @@ await check('a count Home sends before the page finishes loading still reaches t
     document.addEventListener('DOMContentLoaded', () => { const i = new Image(); i.src = '/__hold-load.png'; document.body.append(i); });
   });
   const page = await ctx.newPage();
-  const fulfil = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route(u => ['/api/approvals', '/api/activity'].includes(u.pathname), r => fulfil(r, { items: [] }));
   await page.route(u => u.pathname === '/api/home/hub-needs', r => fulfil(r, { items: [] }));
   await page.route(u => u.pathname === '/api/improve/items', r => fulfil(r, { items: [], signals: [] }));
@@ -343,7 +343,6 @@ async function needsReads(stubs, runs = () => []) {
   const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: desk });
   await ctx.addInitScript(() => { try { localStorage.setItem('localai.firstRun.done', '1'); } catch {} });
   const page = await ctx.newPage();
-  const fulfil = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   const answer = key => r => { const s = stubs[key](); return fulfil(r, s.body, s.status || 200); };
   const rows = runs();
   await page.route(u => u.pathname === '/api/activity', r => fulfil(r, { items: [] }));

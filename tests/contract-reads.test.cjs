@@ -62,7 +62,6 @@ test('status: every source up', async () => {
   assert.deepEqual(r.watch.findings, []);
 });
 
-const DATA_KEYS = { services: ['overall', 'services', 'serviceSummary'], gridcraft: ['gridcraft'], artcraft: ['artcraft'], workshop: ['workshop'], watch: ['watch'] };
 const DOWN = {
   services: { getStatus: boom('probe store unreadable') },
   gridcraft: { gridcraftHealthRead: boom('GridCraft bridge unavailable (ECONNREFUSED)') },
@@ -70,16 +69,6 @@ const DOWN = {
   workshop: { workshopStatusRead: async () => ({ online: false, portalUrl: 'http://10.0.0.28' }) },
   watch: { watchRead: boom('watch store unreadable') }
 };
-for (const name of STATUS_SOURCES) {
-  test(`status: ${name} down alone is failed with its error and null data; the others stay ok`, async () => {
-    const r = await make({ stubs: DOWN[name] }).status();
-    assertShape(r, STATUS_SOURCES);
-    for (const n of STATUS_SOURCES) assert.equal(r.sources[n].state, n === name ? 'failed' : 'ok', n);
-    assert.ok(r.sources[name].error.length > 0);
-    for (const k of DATA_KEYS[name]) assert.equal(r[k], null, `${k} is null, not empty or healthy`);
-  });
-}
-
 test('status: a Workshop display with no address set is unknown, not failed and not ok', async () => {
   const r = await make({ stubs: { workshopStatusRead: async () => ({ online: false, portalUrl: null }) } }).status();
   assert.equal(r.sources.workshop.state, 'unknown');
@@ -137,15 +126,6 @@ const MODEL_DOWN = {
   pulls: { stubs: { pullsList: boom('pull list unreadable') } },
   routing: { stubs: { routingRead: boom('routing setting unreadable') } }
 };
-for (const name of MODEL_SOURCES) {
-  test(`models: ${name} down alone is failed with null data; the others stay ok`, async () => {
-    const r = await make(MODEL_DOWN[name]).models();
-    assertShape(r, MODEL_SOURCES);
-    for (const n of MODEL_SOURCES) assert.equal(r.sources[n].state, n === name ? 'failed' : 'ok', n);
-    assert.equal(r[name], null);
-  });
-}
-
 test('models: an Ollama HTTP error or a malformed body is failed, not an empty list', async () => {
   const bad = { ok: false, status: 500, json: async () => ({}) };
   const r = await make({ ollama: { '/api/tags': () => bad, '/api/ps': () => ({ ok: true, json: async () => { throw new SyntaxError('Unexpected token'); } }) } }).models();

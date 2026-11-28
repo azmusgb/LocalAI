@@ -79,6 +79,8 @@ const modelRouter = require('./model-router');
 const cloudModels = require('./cloud-models').createCloudModels();
 const ROUTING_KEY = 'model-routing';
 const routingSetting = () => ({ cloud: false, ...storage.readSetting(ROUTING_KEY, {}) });
+// What the Models page and the contract read both answer; the providers and table are read when it is called.
+const routingRead = () => ({ ...routingSetting(), providers: cloudModels.status(), table: modelRouter.table() });
 // Chat, research, the change planner and mission summaries all go through this one runner (app/model-coordinator.js).
 // What the server's own key and token files hold (the Mac key's hash, route keys) is never sent either, if it ever
 // turned up in text: read at each cloud call, small files in DATA_DIR only.
@@ -439,7 +441,7 @@ require('./atlas-releases').createAtlasReleaseTrigger({ snapshots: atlas.snapsho
 const { apiCapabilities, apiModelDelete, apiModelPull, apiModelPullCancel, apiModelPulls, apiModels, apiStatus, capabilityPrompt, getCapabilitiesSnapshot, getStatusAndRecordTransition, modelPulls, protectedModels, searxSearch } = require('./server/status').createStatus({ APP_VERSION, CAPABILITY_CACHE_MS, COMFY_URL, LOCAL_UI_PORT, MAC_AI_HOME_URL, MAC_DSH_URL, MODEL, N8N_URL, OLLAMA_URL, POWERSHELL_BRIDGE_TOKEN, PROXY_URL, REPORT_PATH, SEARXNG_URL, STATUS_STORE, URL, agentRunStore, buildImageModelCatalog, changeStore: (...a) => changeStore(...a), createModelPulls, effectiveEngineeringRuns: (...a) => effectiveEngineeringRuns(...a), fetchWithTimeout, fs, getImageModelLists, imageEngines, issueStore: (...a) => issueStore(...a), json, listenPort, loadOllamaModelRuntime, notifier, notifyLib, projectStore, readBody, readState, recordActivity, release, sameOriginJson, storageError, watchdog, writeState });
 // Pi Hub's two merged reads (GET /api/contract/status and /models, app/server/contract.js); watch is read the same way GET /api/watch does.
 const watchRead = () => ({ ...watchdog.summary(), display: storage.readSetting('display:heartbeat', null) });
-const contract = require('./server/contract').createContract({ getStatus: getStatusAndRecordTransition, gridcraftHealthRead, artcraftStatusRead, workshopStatusRead, watchRead, ollamaUrl: OLLAMA_URL, fetchWithTimeout, defaultModel: MODEL, protectedModels, pullsList: () => modelPulls.list(), routingRead: () => ({ ...routingSetting(), providers: cloudModels.status(), table: modelRouter.table() }) });
+const contract = require('./server/contract').createContract({ getStatus: getStatusAndRecordTransition, gridcraftHealthRead, artcraftStatusRead, workshopStatusRead, watchRead, ollamaUrl: OLLAMA_URL, fetchWithTimeout, defaultModel: MODEL, protectedModels, pullsList: () => modelPulls.list(), routingRead });
 // Takes changeStore, duplicateHtmlIds, duplicateTopLevelFunctions, generatePatchPlan, publicChange, runImproveReconcile, runProcess, saveChanges from changes.js, which takes names from it in turn: looked up when called (never at load).
 const { apiIssuePrepareChange, apiIssueUpdate, apiIssues, apiIssuesScan, apiQuality, apiQualityClientEvent, apiQualityScan, issueSchedulerTick, issueStore, saveIssues } = require('./server/quality').createQuality({ APP_DIR, PUBLIC_DIR, SELF_APP_ROOT, addNotification, changeStore: (...a) => changeStore(...a), duplicateHtmlIds: (...a) => duplicateHtmlIds(...a), duplicateTopLevelFunctions: (...a) => duplicateTopLevelFunctions(...a), featureAtLeast, fs, generatePatchPlan: (...a) => generatePatchPlan(...a), getStatusAndRecordTransition, json, makeId, nowIso, objectStore, path, prependRecord, publicChange: (...a) => publicChange(...a), readBody, recordActivity, requireFeature, runImproveReconcile: (...a) => runImproveReconcile(...a), runProcess: (...a) => runProcess(...a), saveChanges: (...a) => saveChanges(...a), saveStore, storageError });
 const { busyNow, missionModelQueue, apiAgentCatalog, apiAgentDispatch, apiAgentMission, apiAgentMissionEvents, apiAgentMissionStart, apiAgentMissions, apiAgentModels, apiAgentPlan, apiAgentRun, apiAgents, apiBusy, apiSpecialistRun, runEngineeringPlannerModel, runLocalModel, startMissionRun } = require('./server/agents').createAgents({ APPROVALS_STORE, APP_DIR, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText });
@@ -518,13 +520,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/models') return await apiModels(req, res);
     if (req.method === 'GET' && p === '/api/contract/status') return json(res, 200, await contract.status());
     if (req.method === 'GET' && p === '/api/contract/models') return json(res, 200, await contract.models());
-    if (p === '/api/models/routing' && req.method === 'GET') return json(res, 200, { ...routingSetting(), providers: cloudModels.status(), table: modelRouter.table() });
+    if (p === '/api/models/routing' && req.method === 'GET') return json(res, 200, routingRead());
     if (p === '/api/models/routing' && req.method === 'PUT') {
       const b = await readBody(req);
       if (typeof b.cloud !== 'boolean') return json(res, 400, { error: 'Send {"cloud": true} or {"cloud": false}.' });
       storage.writeSetting(ROUTING_KEY, { cloud: b.cloud, at: new Date().toISOString() });
       recordActivity('model', b.cloud ? 'Cloud models switched on' : 'Cloud models switched off', b.cloud ? 'Work that isn\'t private may use Groq or Cerebras.' : 'Everything runs on this PC.', {});
-      return json(res, 200, { ...routingSetting(), providers: cloudModels.status(), table: modelRouter.table() });
+      return json(res, 200, routingRead());
     }
     if (req.method === 'GET' && p === '/api/models/pulls') return await apiModelPulls(req, res);
     if (req.method === 'POST' && p === '/api/models/pull') return await apiModelPull(req, res);
