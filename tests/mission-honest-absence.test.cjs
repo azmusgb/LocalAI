@@ -55,11 +55,12 @@ test('each source opens with a map of its names and their real line numbers', t 
   const app = path.join(tmp(t, 'localai-map-'), 'app');
   const { text, want } = bundle();
   write(app, 'public/ui.js', text);
+  write(app, 'public/agent-world-city.js', text); // the real city is its own file; the section header still leads it
   const evidence = createMissionEvidence({ appRoot: app });
-  const city = evidence.select('Improve look feel and polish of agent world').find(s => s.source === 'app/public/ui.js#agent-world-city.js');
+  const city = evidence.select('Improve look feel and polish of agent world').find(s => s.source === 'app/public/agent-world-city.js#agent-world-city.js');
   assert.ok(city, 'the Agent World section is a source');
   const lines = text.split('\n');
-  assert.match(city.text, /^MAP app\/public\/ui\.js lines 34–\d+ \(name line; read_project_file start_line = that line\):\nFunctions: /, 'the map comes first and is scoped to the section');
+  assert.match(city.text, /^MAP app\/public\/agent-world-city\.js lines 34–\d+ \(name line; read_project_file start_line = that line\):\nFunctions: /, 'the map comes first and is scoped to the section');
   const entries = mapEntries(city.text);
   for (const [name, line] of Object.entries(want)) assert.deepEqual(entries.find(e => e.name === name), { name, line }, name);
   for (const e of entries) assert.match(lines[e.line - 1], new RegExp('\\b' + e.name + '\\b'), `${e.name} is on line ${e.line}`);
@@ -72,13 +73,13 @@ test('each source opens with a map of its names and their real line numbers', t 
 
   // The map survives the first turn's budget cut (fitEvidence keeps the start of a block).
   const fitted = fitEvidence(['[E-0000000000000000] SOURCE: ' + city.source + '\n' + city.text], 900);
-  assert.match(fitted.blocks[0], /MAP app\/public\/ui\.js[\s\S]*drawSkeleton \d+/);
+  assert.match(fitted.blocks[0], /MAP app\/public\/agent-world-city\.js[\s\S]*drawSkeleton \d+/);
 });
 
 test('the real Agent World map points at drawCrane, drawSkeleton and the rest, at their lines', () => {
-  const ui = fs.readFileSync(path.join(repo, 'app/public/ui.js'), 'utf8').split('\n');
+  const ui = fs.readFileSync(path.join(repo, 'app/public/agent-world-city.js'), 'utf8').split('\n');
   const evidence = createMissionEvidence({ appRoot: path.join(repo, 'app') });
-  const city = evidence.select('Improve look feel and polish of agent world', { agentId: 'ux_analyst' }).find(s => s.source === 'app/public/ui.js#agent-world-city.js');
+  const city = evidence.select('Improve look feel and polish of agent world', { agentId: 'ux_analyst' }).find(s => s.source === 'app/public/agent-world-city.js#agent-world-city.js');
   const entries = mapEntries(city.text);
   for (const name of ['drawSkeleton', 'drawCrane', 'buildState', 'districtFlags', 'drawDamage', 'drawCommandCelebration']) {
     const e = entries.find(x => x.name === name);

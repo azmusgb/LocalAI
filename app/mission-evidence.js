@@ -15,7 +15,7 @@ const SPECS = 'docs/superpowers/specs/';
 // index.html `<section id>`), `match` (keep only CSS rules or blocks containing one of these strings).
 const FEATURES = [
   { id: 'agent-world', views: ['agents'], names: ['agent world', 'agent-world', 'agentworld', 'mission', 'missions', 'crew', 'specialist', 'specialists', 'coordinator', 'follow-up', 'follow-ups'],
-    sources: [{ path: 'app/public/ui.js', section: 'agent-world-city.js' }, { path: 'app/public/ui.js', section: 'agent-specialists.js' }, { path: 'app/public/agent-world-words.js' },
+    sources: [{ path: 'app/public/agent-world-city.js', section: 'agent-world-city.js' }, { path: 'app/public/ui.js', section: 'agent-specialists.js' }, { path: 'app/public/agent-world-words.js' },
       { path: SPECS + '2026-10-17-agent-world-design.md' }, { path: SPECS + '2026-10-18-agent-world-visuals.md' }, { path: 'app/public/index.html', anchor: 'agents' },
       { path: 'app/public/app.css', match: ['.aw-', '.awc', '#agents'] }, { path: 'app/agent-orchestrator.js' }, { path: 'app/specialist-agents.json' }] },
   { id: 'spreadsheets', views: ['spreadsheets'], names: ['gridcraft', 'spreadsheet', 'spreadsheets', 'excel', 'workbook', 'workbooks', 'sheet', 'sheets'],

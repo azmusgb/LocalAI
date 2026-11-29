@@ -45,8 +45,8 @@ test('the service worker precaches every stylesheet the page links', () => {
 // time the city is on screen, and the service worker precaches them so the city works offline too.
 test('every Agent World on-demand module is in the loader and precached, and none is in index.html', () => {
   const aw = fs.readdirSync(path.join(pub, 'aw')).filter(f => f.endsWith('.js')).map(f => f.slice(0, -3)).sort();
-  const ui = fs.readFileSync(path.join(pub, 'ui.js'), 'utf8'), list = ui.match(/AW_MODS=\[([^\]]*)\]/);
-  assert.ok(list, 'ui.js defines AW_MODS');
+  const ui = fs.readFileSync(path.join(pub, 'agent-world-city.js'), 'utf8'), list = ui.match(/AW_MODS=\[([^\]]*)\]/);
+  assert.ok(list, 'agent-world-city.js defines AW_MODS');
   assert.deepEqual([...list[1].matchAll(/'([^']+)'/g)].map(m => m[1]).sort(), aw);
   const sw = fs.readFileSync(path.join(pub, 'sw.js'), 'utf8'), shell = sw.match(/const SHELL=\[([^\]]*)\]/)[1];
   assert.deepEqual(aw.filter(m => !shell.includes(`'/aw/${m}.js'`)), []);
@@ -65,4 +65,18 @@ test('every Main Street module is in the loader and precached, and none is in in
   assert.deepEqual(st.filter(m => !shell.includes(`'/street/${m}.js'`)), []);
   const html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
   assert.deepEqual(st.filter(m => html.includes(`/street/${m}.js`)), []);
+});
+
+// The Agent World city is its own deferred script, not a section of ui.js (so the kit's literals check can allow-list the
+// art). It still has to run after ui.js: it reads LocalAIKit and LocalAIMissionStream, which ui.js's earlier sections set.
+test('agent-world-city.js is a deferred script after ui.js in index.html and is precached', () => {
+  const html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
+  const tags = [...html.matchAll(/<script[^>]*\ssrc="\/([^"]+\.js)"[^>]*>/g)];
+  const at = f => tags.findIndex(m => m[1] === f);
+  assert.ok(at('agent-world-city.js') >= 0, 'index.html has a script tag for agent-world-city.js');
+  assert.ok(/\sdefer[\s>]/.test(tags[at('agent-world-city.js')][0]), 'agent-world-city.js is deferred');
+  assert.ok(at('ui.js') >= 0 && at('agent-world-city.js') > at('ui.js'), 'it runs after ui.js');
+  const shell = fs.readFileSync(path.join(pub, 'sw.js'), 'utf8').match(/const SHELL=\[([^\]]*)\]/);
+  assert.ok(shell && shell[1].includes(`'/agent-world-city.js'`), 'sw.js SHELL precaches /agent-world-city.js');
+  assert.ok(!fs.readFileSync(path.join(pub, 'ui.js'), 'utf8').includes('// ==== agent-world-city.js ===='), 'the city is not also in ui.js');
 });

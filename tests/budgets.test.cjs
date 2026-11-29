@@ -251,7 +251,9 @@ const TOTAL = 385 * KB;
 // gzipped: the page, tabs, table, decision and provenance parts); 382.7 KB measured, so 1.3 KB is left.
 // 2026-11-27: 384 → 385 KB for the appliance-ui kit sync 2.37.0 → 2.38.0 (ui/components.css +0.4 KB gzipped: the
 // forced-colours rules); main with only the sync added failed this test at 384.1 KB measured, so 0.9 KB is left.
-const PER_FILE = { 'ui.js': 118.5 * KB, 'components.js': 11.5 * KB, 'app.css': 51 * KB, 'app.js': 40.5 * KB, 'index.html': 17.2 * KB, 'home.js': 14.8 * KB, 'spreadsheets.js': 11 * KB, 'architecture.js': 17 * KB, 'run-bodies.js': 14 * KB };
+// 2026-11-28: the Agent World city moved out of ui.js into agent-world-city.js (a no-visual-change split so the kit's literals
+// check can allow-list the city art): ui.js 118.5 → 76 KB, agent-world-city.js 42.5 KB; same code, loaded in the same order.
+const PER_FILE = { 'ui.js': 76 * KB, 'agent-world-city.js': 42.5 * KB, 'components.js': 11.5 * KB, 'app.css': 51 * KB, 'app.js': 40.5 * KB, 'index.html': 17.2 * KB, 'home.js': 14.8 * KB, 'spreadsheets.js': 11 * KB, 'architecture.js': 17 * KB, 'run-bodies.js': 14 * KB };
 const OTHER = 10 * KB; // any other module the shell loads
 
 const gz = f => zlib.gzipSync(fs.readFileSync(path.join(pub, f)), { level: 9 }).length;

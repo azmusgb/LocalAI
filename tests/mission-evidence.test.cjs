@@ -25,11 +25,11 @@ function assertSmall(sources) {
 test('a goal naming Agent World reads the Agent World code and specs', () => {
   const sources = evidence.select('Improve look feel and polish of agent world');
   const got = sources.map(s => s.source);
-  for (const want of ['app/public/ui.js#agent-world-city.js', 'app/public/ui.js#agent-specialists.js', 'app/public/agent-world-words.js',
+  for (const want of ['app/public/agent-world-city.js#agent-world-city.js', 'app/public/ui.js#agent-specialists.js', 'app/public/agent-world-words.js',
     'docs/superpowers/specs/2026-10-17-agent-world-design.md', 'docs/superpowers/specs/2026-10-18-agent-world-visuals.md']) assert.ok(got.includes(want), want + ' missing from ' + got.join(', '));
   assert.ok(!got.includes('app/server.js'), 'no unrelated server code');
   assertSmall(sources);
-  const city = sources.find(s => s.source === 'app/public/ui.js#agent-world-city.js').text;
+  const city = sources.find(s => s.source === 'app/public/agent-world-city.js#agent-world-city.js').text;
   assert.match(city, /\/\/ ==== agent-world-city\.js ====/, 'the section header leads');
   assert.match(city, /^Functions: .*applyMission/m, 'an outline of the section’s functions');
   assert.ok(!/ \| .{260}/.test(city), 'long bundle lines are cut');
@@ -105,8 +105,8 @@ test('the specialist prompt carries the goal’s evidence, or none', async t => 
   });
   t.after(() => { orchestrator.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
   const world = await orchestrator.specialist('ux_analyst', 'Improve look feel and polish of agent world');
-  assert.ok(world.evidence.includes('app/public/ui.js#agent-world-city.js'));
-  assert.match(prompts[0], /SOURCE: app\/public\/ui\.js#agent-world-city\.js/);
+  assert.ok(world.evidence.includes('app/public/agent-world-city.js#agent-world-city.js'));
+  assert.match(prompts[0], /SOURCE: app\/public\/agent-world-city\.js#agent-world-city\.js/);
   const garden = await orchestrator.specialist('ux_analyst', 'plan the vegetable garden');
   assert.deepEqual(garden.evidence, []);
   assert.match(prompts[1], /Authoritative project evidence:\n\(none\)/);

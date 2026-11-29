@@ -56,7 +56,7 @@ test('a new stylesheet starts at zero', t => {
 // the page strip sticks under the one and Chat's composer sits on the other.
 test('the allow list is Agent World\'s and Main Street\'s canvas art, and the per-instance names', () => {
   const allow = JSON.parse(fs.readFileSync(path.join(ROOT, '.kit-literals-allow.json'), 'utf8'));
-  assert.deepEqual(allow.files, ['app/public/street/**', 'app/public/aw/**']);
+  assert.deepEqual(allow.files, ['app/public/street/**', 'app/public/aw/**', 'app/public/agent-world-city.js']);
   assert.deepEqual(allow.names, ['--sev', '--heat', '--band', '--atlas-*', '--progress', '--home-*', '--run-vv*', '--ray', '--c', '--p', '--pull', '--pull-top', '--cmdk-kb', '--cmdk-vh',
     '--aw-y', '--aw-top', '--aw-bottom', '--shell-bar', '--shell-nav']);
 });
