@@ -468,14 +468,14 @@ body.ux-v3 .two{gap:14px}
 #awcZoomLabel{min-width:46px;text-align:center;font-size:var(--ui-fs-1);color:var(--ui-muted)}
 
 /* Stage: the map box sets the size and the canvas fills it absolutely (its height never depends on a percentage of an
-   aspect-ratio box, which iOS Safari can resolve to 0); ui.js sizes the backing store to the box × device pixels. */
+   aspect-ratio box, which iOS Safari can resolve to 0); agent-world-city.js sizes the backing store to the box × device pixels. */
 .awc__gameShell{display:block}
 .awc__mapWrap{position:relative;overflow:hidden;min-width:0;aspect-ratio:16/10;background:#0d2220}
 .awc canvas{position:absolute;inset:0;display:block;width:100%;height:100%;image-rendering:pixelated;cursor:grab;touch-action:none;outline:none}
 .awc canvas:active{cursor:grabbing}
 .awc canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--ui-accent-text)}
 .awc__mapWrap:after{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 90px rgba(2,8,14,.45)}
-/* The sky over the city (ui.js syncSky): world-sized layers that follow the camera; the light is multiplied over it,
+/* The sky over the city (agent-world-city.js syncSky): world-sized layers that follow the camera; the light is multiplied over it,
    haze and glow are laid on top, rays fan from the top-left corner when the sun is low, and a flash marks a finished mission. */
 .awc__sky{position:absolute;left:0;top:0;width:1280px;height:760px;transform-origin:0 0;pointer-events:none;will-change:transform}
 .awc__sky--light{mix-blend-mode:multiply}
