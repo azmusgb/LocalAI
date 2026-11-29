@@ -15,7 +15,7 @@ window.LocalAIKit=Object.freeze({icon,statusBadge,badgeHtml,esc});
 (()=>{'use strict';
 let catalog=[],selected='ux_analyst',source=null,currentMission=null,history=[],activeInspectorId='';
 const $=id=>document.getElementById(id);
-// One shared mission EventSource per tab; agent-world-city.js, later in this file, subscribes to it too.
+// One shared mission EventSource per tab; agent-world-city.js subscribes to it too.
 const missionStream=window.LocalAIMissionStream=(()=>{
  // Open only while Missions is on screen and the tab is visible: nothing else shows live mission state, and a stream
  // held open on every page keeps phones' connections awake and the page from ever going network-idle. Each (re)open
