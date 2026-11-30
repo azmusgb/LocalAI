@@ -9,6 +9,11 @@
 // page a feed entry links to) or 'robots' (a host's robots.txt). The kind decides the media types that are accepted
 // and nothing else: every rule above holds for all three. For 'page' and 'robots' a refused status is on the failure
 // as `status`, so a robots.txt that is not there (404) can be told from one that could not be read.
+//
+// `checkHop(url)` is the caller's say on a redirect: it is asked about every redirect target, after the guard has
+// accepted it and before anything is resolved or sent, and only the answer `true` lets the hop go ahead. An answer
+// { code, reason } is the failure; anything else, or a throw, is `hop_refused`. The first URL is the caller's own and
+// is not asked about. Page fetches use it to apply robots.txt to where a redirect leads (A42 D3).
 
 const https = require('node:https');
 const { GuardError, checkUrl, vetHost } = require('./net-guard');
@@ -16,7 +21,7 @@ const { GuardError, checkUrl, vetHost } = require('./net-guard');
 const USER_AGENT = 'LocalAI-feed-reader/1';
 const KINDS = {
   feed: { types: ['application/atom+xml', 'application/rss+xml', 'application/xml', 'text/xml'], wrong: 'not an Atom or RSS content type' },
-  page: { types: ['text/html', 'application/xhtml+xml'], wrong: 'not an HTML content type' },
+  page: { types: ['text/html'], wrong: 'not an HTML content type' },
   robots: { types: ['text/plain'], wrong: 'not a plain text content type' },
 };
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -84,12 +89,21 @@ function createFetcher({ lookup, transport = https.request } = {}) {
   }
 
   async function run(startUrl, o, kind, state) {
-    const { allowHosts, etag, lastModified } = o;
+    const { allowHosts, etag, lastModified, checkHop } = o;
     const maxBytes = Number.isFinite(o.maxBytes) && o.maxBytes > 0 ? o.maxBytes : 2097152;
     const maxRedirects = Number.isFinite(o.maxRedirects) || o.maxRedirects === Infinity ? Math.min(3, Math.max(0, Math.trunc(o.maxRedirects))) : 3;
     let target = startUrl;
     for (let hop = 0; hop <= maxRedirects; hop++) {
       const url = checkUrl(target, { allowHosts });
+      if (hop > 0 && checkHop) {
+        let verdict;
+        try { verdict = await checkHop(new URL(url.href)); } catch { verdict = null; }
+        if (state.finished) return null;
+        if (verdict !== true) {
+          const named = !!verdict && typeof verdict === 'object' && typeof verdict.code === 'string' && verdict.code !== '';
+          throw new FetchError(named ? verdict.code : 'hop_refused', named && typeof verdict.reason === 'string' && verdict.reason ? verdict.reason : 'the redirect target was refused');
+        }
+      }
       const vetted = await vetHost(url.hostname, vetOptions);
       if (state.finished) return null;
       const headers = { 'Accept-Encoding': 'identity', 'User-Agent': USER_AGENT, Accept: kind.types.join(', ') };
@@ -111,6 +125,7 @@ function createFetcher({ lookup, transport = https.request } = {}) {
     // A kind this fetcher does not know is refused before anything is resolved or sent; it never falls back to another kind's types.
     if (typeof kindName !== 'string' || !Object.hasOwn(KINDS, kindName)) return Promise.resolve(fail('bad_kind', 'unknown fetch kind'));
     const kind = KINDS[kindName];
+    if (o.checkHop !== undefined && typeof o.checkHop !== 'function') return Promise.resolve(fail('bad_option', 'checkHop must be a function'));
     return new Promise(resolve => {
       const state = { finished: false, req: null };
       let timer = null;

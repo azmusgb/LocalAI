@@ -133,16 +133,15 @@ test('a response error mid-body, a redirect with no Location, and a stalled body
 // Fetch kinds (pi-hub amendment A42 D1, D3): the kind decides the accepted media types and nothing else.
 const html = { 'content-type': 'text/html; charset=utf-8' };
 const one = (step, lookup = PUBLIC) => { const f = fake([step]); return { f, fetcher: createFetcher({ lookup, transport: f.transport }) }; };
-test('the page kind accepts HTML and XHTML and refuses a feed type and a PDF', async () => {
+test('the page kind accepts text/html only: XHTML, a feed type and a PDF are refused', async () => {
   const ok = one({ status: 200, headers: html, chunks: ['<html>hi</html>'] });
   const r = await ok.fetcher.fetchText('https://example.com/post', { ...opts, kind: 'page' });
   assert.deepEqual(r, { ok: true, status: 200, body: '<html>hi</html>', etag: '', lastModified: '', finalUrl: 'https://example.com/post', bytes: 15 });
-  assert.equal(ok.f.calls[0].headers.Accept, 'text/html, application/xhtml+xml');
+  assert.equal(ok.f.calls[0].headers.Accept, 'text/html');
   assert.equal(ok.f.calls[0].headers['User-Agent'], 'LocalAI-feed-reader/1');
   assert.equal(ok.f.calls[0].headers['Accept-Encoding'], 'identity');
   assert.equal(ok.f.calls[0].headers.Cookie, undefined); assert.equal(ok.f.calls[0].headers.Authorization, undefined);
-  assert.equal((await one({ status: 200, headers: { 'content-type': 'application/xhtml+xml' }, chunks: ['<html/>'] }).fetcher.fetchText('https://example.com/post', { ...opts, kind: 'page' })).ok, true);
-  for (const type of ['application/atom+xml', 'text/xml', 'application/pdf', 'text/plain', 'text/htmlx', '']) {
+  for (const type of ['application/xhtml+xml', 'application/atom+xml', 'text/xml', 'application/pdf', 'text/plain', 'text/htmlx', '']) {
     const bad = await one({ status: 200, headers: { 'content-type': type }, chunks: ['x'] }).fetcher.fetchText('https://example.com/post', { ...opts, kind: 'page' });
     assert.deepEqual(bad, { ok: false, reason: 'not an HTML content type', code: 'bad_content_type' }, type);
   }
@@ -190,14 +189,14 @@ test('the host, address, scheme, redirect and size rules hold for the page kind'
   let x = await get([{ status: 302, headers: { location: 'https://other.test/post' } }]);
   assert.equal(x.r.code, 'host_not_allowed'); assert.equal(x.f.calls.length, 1);
   assert.equal((await get([{ status: 301, headers: { location: 'http://example.com/post' } }])).r.code, 'bad_scheme');
-  for (const address of ['10.0.0.80', '127.0.0.1', '100.109.178.34', '192.168.1.5', '169.254.1.1']) {
+  for (const address of ['10.1.2.3', '127.0.0.1', '100.64.0.1', '192.168.1.5', '169.254.1.1']) {
     x = await get([], page, async () => [{ address, family: 4 }]);
     assert.equal(x.r.code, 'blocked_address', address); assert.equal(x.f.calls.length, 0);
   }
   x = await get([], page, async () => [{ address: '::1', family: 6 }]);
   assert.equal(x.r.code, 'blocked_address');
   let n = 0;
-  x = await get([{ status: 302, headers: { location: '/moved' } }], page, async () => (++n === 1 ? PUBLIC() : [{ address: '100.78.96.97', family: 4 }]));
+  x = await get([{ status: 302, headers: { location: '/moved' } }], page, async () => (++n === 1 ? PUBLIC() : [{ address: '100.64.0.1', family: 4 }]));
   assert.equal(x.r.code, 'blocked_address'); assert.equal(x.f.calls.length, 1);
   for (const [url, code] of [['http://example.com/post', 'bad_scheme'], ['https://other.test/post', 'host_not_allowed'], ['https://example.com:8443/post', 'bad_port'], ['https://93.184.216.34/post', 'ip_literal'], ['https://u:p@example.com/post', 'bad_url']]) {
     x = await get([], page, PUBLIC, url);
@@ -206,9 +205,47 @@ test('the host, address, scheme, redirect and size rules hold for the page kind'
   x = await get(Array.from({ length: 4 }, () => ({ status: 302, headers: { location: '/again' } })));
   assert.equal(x.r.code, 'too_many_redirects'); assert.equal(x.f.calls.length, 4);
   x = await get([{ status: 302, headers: { location: '/b' } }, { status: 200, headers: html, chunks: ['<p>x</p>'] }]);
-  assert.equal(x.r.finalUrl, 'https://example.com/b'); assert.equal(x.f.calls[1].headers.Accept, 'text/html, application/xhtml+xml');
+  assert.equal(x.r.finalUrl, 'https://example.com/b'); assert.equal(x.f.calls[1].headers.Accept, 'text/html');
   assert.equal((await get([{ status: 200, headers: html, chunks: ['x'.repeat(3 * 1024 * 1024)] }])).r.code, 'too_large');
   assert.equal((await get([{ status: 200, headers: { ...html, 'content-length': String(2097153) }, chunks: [] }])).r.code, 'too_large');
   assert.equal((await get([{ status: 200, headers: { ...html, 'content-encoding': 'gzip' }, chunks: ['x'] }])).r.code, 'bad_content_type');
   assert.equal((await get([{ hang: true }], { ...page, timeoutMs: 30 })).r.code, 'timeout');
+});
+
+// checkHop (A42 D3): the caller's say on every redirect target, after the guard and before the request.
+test('checkHop is asked about each redirect target and a refused target is never requested', async () => {
+  const seen = [];
+  const f = fake([{ status: 302, headers: { location: '/b?x=1' } }, { status: 301, headers: { location: '/private/secret' } }, { status: 200, headers: html, chunks: ['<p>secret</p>'] }]);
+  const checkHop = url => { seen.push(url.pathname + url.search); return url.pathname.startsWith('/private/') ? { code: 'robots_disallowed', reason: 'robots.txt does not allow the redirect target' } : true; };
+  const r = await createFetcher({ lookup: PUBLIC, transport: f.transport }).fetchText('https://example.com/a', { ...opts, kind: 'page', checkHop });
+  assert.deepEqual(r, { ok: false, reason: 'robots.txt does not allow the redirect target', code: 'robots_disallowed' });
+  assert.deepEqual(seen, ['/b?x=1', '/private/secret']); // the first URL is the caller's own: it is not asked about
+  assert.deepEqual(f.calls.map(c => c.path), ['/a', '/b?x=1']);
+  assert.equal(f.reqs[1].destroyed, true);
+});
+test('checkHop that allows every hop changes nothing, and without one redirects are followed as before', async () => {
+  const script = () => fake([{ status: 302, headers: { location: '/b' } }, { status: 200, headers: html, chunks: ['<p>x</p>'] }]);
+  const a = script(), b = script();
+  const withCheck = await createFetcher({ lookup: PUBLIC, transport: a.transport }).fetchText('https://example.com/a', { ...opts, kind: 'page', checkHop: () => true });
+  const without = await createFetcher({ lookup: PUBLIC, transport: b.transport }).fetchText('https://example.com/a', { ...opts, kind: 'page' });
+  assert.deepEqual(withCheck, without); assert.equal(without.finalUrl, 'https://example.com/b');
+});
+test('the guard still runs before checkHop: a redirect off the allow-list never reaches it', async () => {
+  let asked = 0;
+  const f = fake([{ status: 302, headers: { location: 'https://other.test/x' } }]);
+  const r = await createFetcher({ lookup: PUBLIC, transport: f.transport }).fetchText('https://example.com/a', { ...opts, kind: 'page', checkHop: () => { asked++; return true; } });
+  assert.equal(r.code, 'host_not_allowed'); assert.equal(asked, 0);
+});
+test('checkHop fails closed: anything but true refuses the hop, and a checkHop that is not a function refuses the fetch', async () => {
+  for (const answer of [false, undefined, null, 1, 'yes', {}, { code: 7 }, () => { throw new Error('boom'); }]) {
+    const f = fake([{ status: 302, headers: { location: '/b' } }, { status: 200, headers: html, chunks: ['<p>x</p>'] }]);
+    const checkHop = typeof answer === 'function' ? answer : () => answer;
+    const r = await createFetcher({ lookup: PUBLIC, transport: f.transport }).fetchText('https://example.com/a', { ...opts, kind: 'page', checkHop });
+    assert.deepEqual(r, { ok: false, reason: 'the redirect target was refused', code: 'hop_refused' }); assert.equal(f.calls.length, 1);
+  }
+  for (const checkHop of [true, 'x', {}, null]) {
+    const f = fake([]);
+    const r = await createFetcher({ lookup: PUBLIC, transport: f.transport }).fetchText('https://example.com/a', { ...opts, kind: 'page', checkHop });
+    assert.deepEqual(r, { ok: false, reason: 'checkHop must be a function', code: 'bad_option' }); assert.equal(f.calls.length, 0);
+  }
 });
