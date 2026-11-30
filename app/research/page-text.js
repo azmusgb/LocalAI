@@ -14,8 +14,12 @@ const { decodeEntities, stripTags, noOpeners, collapse, BLOCK_TAGS } = require('
 
 const MAX_CHARS = 2097152;
 const DROP = new Set(['script', 'style', 'noscript', 'template', 'svg', 'nav', 'header', 'footer', 'aside', 'form']);
-// Their content is not markup: only their own closing tag ends them.
-const RAW_CLOSE = { script: /<\/script(?![A-Za-z0-9])/gi, style: /<\/style(?![A-Za-z0-9])/gi };
+// Their content is not markup: only their own closing tag ends them, and as in a browser that is "</name" followed by
+// white space, "/" or ">" ("</script-x>" and "</scriptx>" are still script text).
+const RAW = new Set(['script', 'style']);
+const STYLE_CLOSE = /<\/style(?=[\t\n\f\r />])/gi;
+// What can change how a script ends: a comment opening or closing, and a script tag opening or closing.
+const SCRIPT_MARK = /<!--|-->|<(\/?)script(?=[\t\n\f\r />])/gi;
 const REGIONS = new Set(['article', 'main']);
 const PAGE_BLOCK_TAGS = new Set([...BLOCK_TAGS, 'main', 'aside', 'nav', 'form', 'figure', 'figcaption', 'dl', 'dt', 'dd',
   'address', 'details', 'summary', 'caption', 'title', 'option', 'body', 'head']);
@@ -40,16 +44,41 @@ function readTag(s, lt) {
   return { name: s.slice(start, i).toLowerCase(), close, gt, selfClosing: gt > 0 && s.charCodeAt(gt - 1) === 47 };
 }
 
+function styleClose(s, from) {
+  STYLE_CLOSE.lastIndex = from;
+  const m = STYLE_CLOSE.exec(s);
+  return m ? m.index : -1;
+}
+
+// Where the closing tag of a script whose content starts at `from` begins, or -1. This is HTML's rule for script text:
+// after "<!--" a nested "<script" hides the next "</script" (it only ends the nested one), until "-->" or that
+// "</script". So in <script><!--<script>x</script> y() --></script> the script ends at the last tag, as in a browser.
+function scriptClose(s, from) {
+  let state = 0; // 0 script text, 1 after "<!--", 2 after "<!--" and a nested "<script"
+  SCRIPT_MARK.lastIndex = from;
+  for (;;) {
+    const m = SCRIPT_MARK.exec(s);
+    if (!m) return -1;
+    const mark = m[0];
+    if (mark === '<!--') {
+      if (state === 0) state = 1;
+      SCRIPT_MARK.lastIndex = m.index + 2; // its dashes may also start the "-->" that closes it ("<!-->")
+    } else if (mark === '-->') state = 0;
+    else if (m[1]) { // </script
+      if (state !== 2) return m.index;
+      state = 1;
+    } else if (state === 1) state = 2; // <script
+  }
+}
+
 // The index just after the closing tag of the element `name` whose content starts at `from`, or -1 when it is never
 // closed. Elements of the same name inside it are counted, and script and style inside it are skipped whole, so a
 // closing tag written inside a script does not end the element early.
 function endOfElement(s, name, from) {
-  if (RAW_CLOSE[name]) {
-    const closer = RAW_CLOSE[name];
-    closer.lastIndex = from;
-    const m = closer.exec(s);
-    if (!m) return -1;
-    const gt = s.indexOf('>', m.index);
+  if (RAW.has(name)) {
+    const at = name === 'script' ? scriptClose(s, from) : styleClose(s, from);
+    if (at < 0) return -1;
+    const gt = s.indexOf('>', at);
     return gt < 0 ? -1 : gt + 1;
   }
   let depth = 1, pos = from;
@@ -65,7 +94,7 @@ function endOfElement(s, name, from) {
     if (!tag) { pos = lt + 1; continue; }
     if (tag.gt < 0) return -1;
     pos = tag.gt + 1;
-    if (!tag.close && RAW_CLOSE[tag.name]) {
+    if (!tag.close && RAW.has(tag.name)) {
       pos = endOfElement(s, tag.name, pos);
       if (pos < 0) return -1;
     } else if (tag.name === name) {
