@@ -156,4 +156,4 @@ function createReaderJob({ store, topics, budget, runModel, busy = () => ({ busy
   return { tick, state };
 }
 
-module.exports = { createReaderJob, parseAnswer };
+module.exports = { createReaderJob, parseAnswer, MIN_TEXT_CHARS };
