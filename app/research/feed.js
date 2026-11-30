@@ -52,8 +52,9 @@ function tagEnd(s, from) {
   return s.indexOf('>', from); // an unbalanced quote: fall back to the first '>'
 }
 
-// Remove markup from text that was HTML after the first decode. script and style go with their content.
-function stripTags(s) {
+// Remove markup from text that was HTML after the first decode. script and style go with their content. `blockTags`
+// are the tags that leave a space behind; page-text.js passes a longer list for whole pages.
+function stripTags(s, blockTags = BLOCK_TAGS) {
   if (s.indexOf('<') < 0) return s;
   let out = '', pos = 0;
   const closer = /<\/(?:script|style)\b/gi;
@@ -84,7 +85,7 @@ function stripTags(s) {
       const e = s.indexOf('>', m.index);
       if (e < 0) return out;
       pos = e + 1;
-    } else if (BLOCK_TAGS.has(name)) out += ' ';
+    } else if (blockTags.has(name)) out += ' ';
   }
 }
 
@@ -278,4 +279,4 @@ function parseFeed(xml, { baseUrl, maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
   return { kind, title: titleEl ? textOf(titleEl.inner) : '', entries };
 }
 
-module.exports = { parseFeed, FeedError };
+module.exports = { parseFeed, FeedError, decodeEntities, stripTags, noOpeners, collapse, BLOCK_TAGS };
