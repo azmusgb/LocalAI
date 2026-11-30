@@ -6,8 +6,10 @@
 //   node scripts/research-page-dry-run.mjs <feed-url> [<feed-url> ...] [--max-pages N] [--json]
 //
 // Per feed: one feed fetch, one robots.txt read per host, and at most N page fetches (default 5), each the link of a
-// thin entry on the feed's own host that robots.txt allows. No link found inside a page is ever requested. Between
-// page fetches to a host it waits the host's Crawl-delay, capped at 10 s, or 1 s when the host gives none.
+// thin entry on the feed's own host that robots.txt allows. No link found inside a page is ever requested, and a
+// redirect is followed only to a path robots.txt allows. Between page fetches to a host it waits the host's
+// Crawl-delay, or 1 s when the host gives none. A Crawl-delay longer than 10 s is not waited out and not shortened:
+// that host gets one page fetch in the whole run (A42 D3: a longer delay means one page per tick).
 //
 // A feed that could not be fetched and a robots.txt that could not be read are reported as that, never as zero.
 
@@ -37,16 +39,17 @@ function lengthsOf(list) {
 }
 
 // One feed. Never rejects for a network or feed failure: those are states in the report. Every number that was not
-// measured is null, not 0. `robotsByHost` (a Map) lets several feeds on one host share one robots.txt read.
-export async function dryRunSource(feedUrl, { fetcher, maxPages = DEFAULT_MAX_PAGES, floor = MIN_TEXT_CHARS, sleep = realSleep, robotsByHost = new Map() } = {}) {
+// measured is null, not 0. `robotsByHost` (a Map) lets several feeds on one host share one robots.txt read, and
+// `pagedHosts` (a Set) remembers which hosts have had a page fetch in this run.
+export async function dryRunSource(feedUrl, { fetcher, maxPages = DEFAULT_MAX_PAGES, floor = MIN_TEXT_CHARS, sleep = realSleep, robotsByHost = new Map(), pagedHosts = new Set() } = {}) {
   if (!fetcher || typeof fetcher.fetchText !== 'function') throw new TypeError('fetcher is required');
   const limit = Number.isInteger(maxPages) && maxPages >= 0 ? maxPages : DEFAULT_MAX_PAGES;
   const report = {
     feedUrl: String(feedUrl), host: null, feed: { state: 'failed', code: 'bad_url', reason: 'not an https URL' },
     entries: null, thin: null, thinOtherHost: null, thinNoLink: null, thinSameHost: null,
     robots: { state: 'not_read' }, allowedByRobots: null, disallowedByRobots: null,
-    pagesFetched: 0, pagesFailed: { count: 0, codes: {} }, lengths: null, wouldGain: null, floor,
-    crawlDelaySeconds: null, waitBetweenPagesMs: null, crawlDelayCapped: false,
+    pagesFetched: 0, pagesFailed: { count: 0, codes: {} }, redirectDisallowed: 0, lengths: null, wouldGain: null, floor,
+    crawlDelaySeconds: null, waitBetweenPagesMs: null, onePageOnly: false, notFetchedForCrawlDelay: 0,
   };
   let host;
   try { const u = new URL(feedUrl); if (u.protocol !== 'https:') return report; host = u.hostname.toLowerCase(); } catch { return report; }
@@ -94,16 +97,25 @@ export async function dryRunSource(feedUrl, { fetcher, maxPages = DEFAULT_MAX_PA
   const delay = robots.state === 'rules' ? robots.crawlDelay : null;
   const wanted = delay === null ? DEFAULT_WAIT_MS : Math.round(delay * 1000);
   report.crawlDelaySeconds = delay;
-  report.crawlDelayCapped = wanted > MAX_WAIT_MS;
-  report.waitBetweenPagesMs = Math.min(wanted, MAX_WAIT_MS);
+  // A delay we will not wait out is not shortened: the host gets one page in the whole run, or none if it had it.
+  report.onePageOnly = wanted > MAX_WAIT_MS;
+  report.waitBetweenPagesMs = report.onePageOnly ? null : wanted;
+  const toFetch = allowed.slice(0, report.onePageOnly ? Math.min(limit, pagedHosts.has(host) ? 0 : 1) : limit);
+  if (report.onePageOnly) report.notFetchedForCrawlDelay = Math.min(limit, allowed.length) - toFetch.length;
+
+  // robots.txt speaks for where a redirect leads too: the fetcher asks before it requests a redirect target.
+  const checkHop = robots.state === 'none' ? undefined
+    : url => (isAllowed(robots.rules, TOKEN, url.pathname + url.search) ? true : { code: 'robots_disallowed', reason: 'robots.txt does not allow the redirect target' });
 
   const lengths = [];
   let first = true;
-  for (const link of allowed.slice(0, limit)) {
+  for (const link of toFetch) {
     if (!first) await sleep(report.waitBetweenPagesMs);
     first = false;
+    pagedHosts.add(host);
     let page;
-    try { page = await fetcher.fetchText(link.href, { kind: 'page', allowHosts }); } catch { page = null; }
+    try { page = await fetcher.fetchText(link.href, { kind: 'page', allowHosts, checkHop }); } catch { page = null; }
+    if (page && typeof page === 'object' && !page.ok && page.code === 'robots_disallowed') { report.redirectDisallowed++; continue; }
     if (!page || typeof page !== 'object' || !page.ok || typeof page.body !== 'string') {
       const code = page && typeof page === 'object' && !page.ok ? String(page.code || 'fetch_failed') : (page ? 'no_body' : 'internal');
       report.pagesFailed.count++;
@@ -114,14 +126,15 @@ export async function dryRunSource(feedUrl, { fetcher, maxPages = DEFAULT_MAX_PA
     lengths.push(pageText(page.body).length);
   }
   report.lengths = lengthsOf(lengths);
-  report.wouldGain = lengths.filter(n => n >= floor).length;
+  // With allowed pages that were all left unfetched for the crawl-delay, nothing was measured: that is not "0 gain".
+  report.wouldGain = allowed.length && !toFetch.length && report.notFetchedForCrawlDelay ? null : lengths.filter(n => n >= floor).length;
   return report;
 }
 
 export async function dryRun(feedUrls, options = {}) {
-  const robotsByHost = options.robotsByHost || new Map();
+  const robotsByHost = options.robotsByHost || new Map(), pagedHosts = options.pagedHosts || new Set();
   const sources = [];
-  for (const url of feedUrls) sources.push(await dryRunSource(url, { ...options, robotsByHost }));
+  for (const url of feedUrls) sources.push(await dryRunSource(url, { ...options, robotsByHost, pagedHosts }));
   return { floor: options.floor ?? MIN_TEXT_CHARS, maxPages: Number.isInteger(options.maxPages) && options.maxPages >= 0 ? options.maxPages : DEFAULT_MAX_PAGES, userAgentToken: TOKEN, sources };
 }
 
@@ -129,7 +142,7 @@ const shown = v => (v === null || v === undefined ? 'not measured' : String(v));
 
 export function formatReport(run) {
   const out = [`Research page dry run (A42 D7): floor ${run.floor} characters, at most ${run.maxPages} page fetches per source, robots.txt read as "${run.userAgentToken}".`,
-    `Between page fetches it waits the host's Crawl-delay (capped at ${MAX_WAIT_MS / 1000} s), or ${DEFAULT_WAIT_MS / 1000} s when there is none. Nothing is stored.`];
+    `Between page fetches it waits the host's Crawl-delay, or ${DEFAULT_WAIT_MS / 1000} s when there is none; a host that asks for more than ${MAX_WAIT_MS / 1000} s gets one page fetch in the whole run. Nothing is stored.`];
   for (const s of run.sources) {
     out.push('', s.feedUrl);
     if (s.feed.state !== 'ok') { out.push(`  feed                FAILED (${s.feed.code}): ${s.feed.reason}`, '  nothing else was measured for this source'); continue; }
@@ -137,7 +150,8 @@ export function formatReport(run) {
       : s.robots.state === 'none' ? 'none (404): everything allowed'
         : s.robots.state === 'rules' ? 'read' : 'not read (no thin entry links to this host)';
     const failed = s.pagesFailed.count ? `${s.pagesFailed.count} (${Object.entries(s.pagesFailed.codes).map(([code, n]) => `${code} x${n}`).join(', ')})` : '0';
-    const delay = s.crawlDelaySeconds === null ? 'none given' : `${s.crawlDelaySeconds} s${s.crawlDelayCapped ? ` (waited ${s.waitBetweenPagesMs / 1000} s: capped)` : ''}`;
+    const delay = s.crawlDelaySeconds === null ? 'none given'
+      : `${s.crawlDelaySeconds} s${s.onePageOnly ? `: longer than ${MAX_WAIT_MS / 1000} s, so one page only for this host in this run (${s.notFetchedForCrawlDelay} allowed pages not fetched)` : ''}`;
     out.push(`  feed                ok`,
       `  entries             ${s.entries}`,
       `  thin (< ${s.floor})        ${s.thin}`,
@@ -149,6 +163,7 @@ export function formatReport(run) {
       `  crawl-delay         ${s.robots.state === 'rules' ? delay : 'not measured'}`,
       `  pages fetched       ${s.pagesFetched}`,
       `  pages failed        ${failed}`,
+      `  redirected to a path robots.txt does not allow   ${s.redirectDisallowed} (not fetched)`,
       `  text length         ${s.lengths ? `min ${s.lengths.min}, median ${s.lengths.median}, max ${s.lengths.max}` : 'not measured'}`,
       `  would gain (>= ${s.floor}) ${s.wouldGain === null ? 'not measured' : `${s.wouldGain} of ${s.pagesFetched} fetched`}`);
   }

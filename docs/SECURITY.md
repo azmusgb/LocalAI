@@ -191,13 +191,17 @@ Research intake reads the feeds (Atom and RSS) the owner registers and stores th
   responses are refused (`Accept-Encoding: identity`); no credentials in the URL, no cookies, no authorization header;
   the user agent is `LocalAI-feed-reader/1`.
 - **Two more fetch kinds, same rules** (pi-hub amendment A42 D1 and D3). The caller names the kind and the kind changes
-  only the media types accepted: `page` (the page a feed entry links to) takes `text/html` and `application/xhtml+xml`;
-  `robots` (a host's `robots.txt`) takes `text/plain`; a feed fetch still refuses both. An unknown kind is refused before
-  any lookup. `app/research/robots.js` answers `rules`, `none` (a 404: allowed) or `unreadable` (any other failure, a
-  timeout, or a body that is not robots.txt text: not allowed). `app/research/page-text.js` turns a page into plain text
-  with no I/O; scripts, styles and page furniture go with their content. Intake does not fetch pages yet: only
-  `scripts/research-page-dry-run.mjs` (A42 D7, run by hand, stores nothing) uses these, and it requests a feed, its
-  host's `robots.txt` and the links of that feed's short entries on the same host, never a link found inside a page.
+  only the media types accepted: `page` (the page a feed entry links to) takes `text/html` only; `robots` (a host's
+  `robots.txt`) takes `text/plain`; a feed fetch still refuses both. An unknown kind is refused before any lookup.
+  `app/research/robots.js` answers `rules`, `none` (a 404: allowed) or `unreadable` (any other failure, a timeout, or a
+  body that is not robots.txt text: not allowed); asked about anything that is not a parsed rules object it answers
+  "not allowed". A caller may pass `checkHop`, which the fetcher asks about every redirect target after the guard and
+  before the request; only `true` lets the hop go ahead. `app/research/page-text.js` turns a page into plain text with
+  no I/O; scripts, styles and page furniture go with their content. Intake does not fetch pages yet: only
+  `scripts/research-page-dry-run.mjs` (A42 D7, run by hand, stores nothing) uses these. It requests a feed, its host's
+  `robots.txt` and the links of that feed's short entries on the same host that `robots.txt` allows; a redirect from
+  one of those is followed only to a same-host path `robots.txt` also allows (otherwise the target is not requested),
+  and a link found inside a page is never requested.
 - **Addresses refused.** IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`,
   `172.16.0.0/12`, `192.0.0.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`. IPv6 is allowed only
   inside `2000::/3`; the forms that carry an IPv4 address (mapped, NAT64, 6to4) are judged by the IPv4 list; the

@@ -84,6 +84,39 @@ test('a page robots.txt disallows is never requested', async () => {
   assert.equal(r.allowedByRobots, 1); assert.equal(r.disallowedByRobots, 2); assert.equal(r.pagesFetched, 1); assert.equal(r.wouldGain, 1);
 });
 
+test('a same-host redirect into a path robots.txt disallows is refused: the target is never requested and no page is counted', async () => {
+  const { dryRunSource, formatReport } = await load();
+  const { createFetcher } = require('../app/research/fetcher');
+  const { EventEmitter } = require('node:events');
+  // The real fetcher over a fake transport, so the redirect is followed (or not) by the code that ships.
+  const answers = {
+    '/feed.xml': { status: 200, type: 'application/atom+xml', body: atom(entry('1', '/posts/1'), entry('2', '/posts/2'), entry('3', '/posts/3')) },
+    '/robots.txt': { status: 200, type: 'text/plain', body: 'User-agent: *\nDisallow: /private/\n' },
+    '/posts/1': { status: 302, location: '/private/secret' },
+    '/posts/2': { status: 302, location: '/moved/2?ref=feed' },
+    '/moved/2?ref=feed': { status: 200, type: 'text/html', body: html(LONG) },
+    '/posts/3': { status: 302, location: '/hop' }, '/hop': { status: 302, location: 'https://example.com/private/3' },
+    '/private/secret': { status: 200, type: 'text/html', body: html(LONG) }, '/private/3': { status: 200, type: 'text/html', body: html(LONG) },
+  };
+  const requested = [];
+  const transport = (options, onResponse) => {
+    requested.push(options.path);
+    const a = answers[options.path] || { status: 500 };
+    const req = new EventEmitter(); req.destroy = () => {}; req.end = () => setImmediate(() => {
+      const res = new EventEmitter(); res.statusCode = a.status; res.headers = { ...(a.type ? { 'content-type': a.type } : {}), ...(a.location ? { location: a.location } : {}) };
+      onResponse(res); if (a.body) res.emit('data', Buffer.from(a.body)); res.emit('end'); });
+    return req;
+  };
+  const fetcher = createFetcher({ lookup: async () => [{ address: '93.184.216.34', family: 4 }], transport });
+  const r = await dryRunSource(FEED, { fetcher, sleep: noSleep().sleep });
+  assert.deepEqual(requested, ['/feed.xml', '/robots.txt', '/posts/1', '/posts/2', '/moved/2?ref=feed', '/posts/3', '/hop']);
+  assert.equal(r.allowedByRobots, 3);
+  assert.equal(r.pagesFetched, 1); assert.equal(r.redirectDisallowed, 2);
+  assert.deepEqual(r.pagesFailed, { count: 0, codes: {} });
+  assert.equal(r.wouldGain, 1); assert.equal(r.lengths.min, r.lengths.max);
+  assert.match(formatReport({ floor: 200, maxPages: 5, userAgentToken: 'x', sources: [r] }), /redirected to a path robots\.txt does not allow\s+2 \(not fetched\)/);
+});
+
 test('everything disallowed means no page request, and that is not "would gain 0 of some"', async () => {
   const { dryRunSource } = await load();
   const f = fakeFetcher({ [FEED]: ok(atom(entry('1', 'https://example.com/a'))), 'https://example.com/robots.txt': ok('User-agent: *\nDisallow: /\n') });
@@ -165,19 +198,33 @@ test('--max-pages bounds the page requests, and 0 fetches none', async () => {
   }
 });
 
-test('Crawl-delay is waited between pages, capped at 10 s, and the cap is reported', async () => {
-  const { dryRunSource, formatReport, MAX_WAIT_MS } = await load();
+test('Crawl-delay up to 10 s is waited between pages; a longer one means one page for that host in the whole run, and the report says why', async () => {
+  const { dryRunSource, dryRun, formatReport, MAX_WAIT_MS } = await load();
   assert.equal(MAX_WAIT_MS, 10000);
   const routes = delay => ({ [FEED]: ok(atom(entry('1', 'https://example.com/a'), entry('2', 'https://example.com/b'), entry('3', 'https://example.com/c'))),
     'https://example.com/robots.txt': ok(`User-agent: *\nCrawl-delay: ${delay}\nDisallow: /x\n`),
     'https://example.com/a': ok(html(LONG)), 'https://example.com/b': ok(html(LONG)), 'https://example.com/c': ok(html(LONG)) });
   let s = noSleep();
   let r = await dryRunSource(FEED, { fetcher: fakeFetcher(routes(2)), sleep: s.sleep });
-  assert.deepEqual(s.waits, [2000, 2000]); assert.equal(r.crawlDelaySeconds, 2); assert.equal(r.crawlDelayCapped, false);
+  assert.deepEqual(s.waits, [2000, 2000]); assert.equal(r.crawlDelaySeconds, 2); assert.equal(r.onePageOnly, false); assert.equal(r.pagesFetched, 3);
   s = noSleep();
-  r = await dryRunSource(FEED, { fetcher: fakeFetcher(routes(120)), sleep: s.sleep });
-  assert.deepEqual(s.waits, [10000, 10000]); assert.equal(r.crawlDelaySeconds, 120); assert.equal(r.crawlDelayCapped, true); assert.equal(r.waitBetweenPagesMs, 10000);
-  assert.match(formatReport({ floor: 200, maxPages: 5, userAgentToken: 'x', sources: [r] }), /crawl-delay\s+120 s \(waited 10 s: capped\)/);
+  r = await dryRunSource(FEED, { fetcher: fakeFetcher(routes(10)), sleep: s.sleep });
+  assert.deepEqual(s.waits, [10000, 10000]); assert.equal(r.onePageOnly, false); assert.equal(r.pagesFetched, 3);
+  s = noSleep();
+  let f = fakeFetcher(routes(120));
+  r = await dryRunSource(FEED, { fetcher: f, sleep: s.sleep });
+  assert.deepEqual(f.urls(), [FEED, 'https://example.com/robots.txt', 'https://example.com/a']);
+  assert.deepEqual(s.waits, []); assert.equal(r.crawlDelaySeconds, 120); assert.equal(r.onePageOnly, true); assert.equal(r.waitBetweenPagesMs, null);
+  assert.equal(r.pagesFetched, 1); assert.equal(r.allowedByRobots, 3); assert.equal(r.notFetchedForCrawlDelay, 2);
+  assert.match(formatReport({ floor: 200, maxPages: 5, userAgentToken: 'x', sources: [r] }), /crawl-delay\s+120 s: longer than 10 s, so one page only for this host in this run \(2 allowed pages not fetched\)/);
+  // Two feeds on that host: the second fetches no page at all.
+  const second = 'https://example.com/other.xml';
+  f = fakeFetcher({ ...routes(10.5), [second]: ok(atom(entry('9', 'https://example.com/c'))) });
+  s = noSleep();
+  const run = await dryRun([FEED, second], { fetcher: f, sleep: s.sleep });
+  assert.deepEqual(f.urls(), [FEED, 'https://example.com/robots.txt', 'https://example.com/a', second]);
+  assert.deepEqual(s.waits, []); assert.equal(run.sources[1].pagesFetched, 0); assert.equal(run.sources[1].onePageOnly, true); assert.equal(run.sources[1].notFetchedForCrawlDelay, 1);
+  assert.equal(run.sources[1].wouldGain, null); // nothing was fetched for it, so nothing was measured
 });
 
 test('robots.txt is read once per host across feeds, and not at all when no thin entry links to the host', async () => {
