@@ -56,8 +56,37 @@ test('an empty Disallow, no matching group, no groups and rules before any group
   assert.equal(ok('User-agent: Googlebot\nDisallow: /\n', '/x'), true);
   assert.equal(ok('', '/x'), true);
   assert.equal(ok('Disallow: /\nSitemap: https://example.com/s.xml\n', '/x'), true);
-  assert.equal(isAllowed(null, UA, '/x'), true);
-  assert.equal(isAllowed(parseRobots(undefined), UA, undefined), true);
+  assert.equal(isAllowed(parseRobots(''), UA, undefined), true);
+});
+test('no rules object is never "allowed"', () => {
+  for (const rules of [undefined, null, false, 0, '', 'User-agent: *\nAllow: /', [], {}, { groups: null }, { groups: 'x' }, { state: 'none' }, { state: 'unreadable' }]) assert.equal(isAllowed(rules, UA, '/x'), false, JSON.stringify(rules));
+  for (const text of [undefined, null, 7, {}, ['User-agent: *']]) { assert.equal(parseRobots(text), null); assert.equal(isAllowed(parseRobots(text), UA, '/x'), false); }
+  assert.equal(crawlDelayFor(null, UA), null);
+});
+test('a group that names our product token with a version is ours', () => {
+  const t = 'User-agent: LocalAI-feed-reader/1\nDisallow: /\n\nUser-agent: *\nAllow: /\n';
+  assert.equal(ok(t, '/blog'), false);
+  assert.equal(ok(t, '/blog', 'SomeOtherBot'), true);
+  assert.equal(ok('User-agent: localai-feed-reader/2.0 (+https://example.com)\nDisallow: /x\n\nUser-agent: *\nDisallow: /\n', '/blog'), true);
+  assert.equal(ok('User-agent: LocalAI-feed-reader/1\nCrawl-delay: 7\n', '/blog'), true);
+  assert.equal(crawlDelayFor(parseRobots('User-agent: LocalAI-feed-reader/1\nCrawl-delay: 7\n\nUser-agent: *\nCrawl-delay: 1\n'), UA), 7);
+  assert.equal(ok('User-agent: LocalAI-feed-reader-beta/1\nDisallow: /\n', '/blog'), true); // another product
+});
+test('a rule written raw matches the path as a URL writes it (RFC 9309 2.2.2)', () => {
+  const cases = [['/caf\u00E9', '/caf%C3%A9/x'], ['/a b', '/a%20b/x'], ['/a"b', '/a%22b/x'], ['/a{b', '/a%7Bb/x'], ['/caf%C3%A9', '/caf%C3%A9/x'], ['/caf%c3%a9', '/caf%C3%A9/x'],
+    ['/a^b|c', '/a%5Eb|c'], ['/\u65E5\u672C/*.html$', '/%E6%97%A5%E6%9C%AC/a.html'], ['/\uD83D\uDE00', '/%F0%9F%98%80']];
+  for (const [rule, path] of cases) {
+    assert.equal(ok(`User-agent: *\nDisallow: ${rule}\n`, path), false, rule);
+    // And as Node's own URL parser writes that path, which is what the fetcher sends.
+    if (!/[*$]/.test(rule)) assert.equal(ok(`User-agent: *\nDisallow: ${rule}\n`, new URL('https://example.com' + rule + '/x').pathname), false, rule);
+    assert.equal(ok(`User-agent: *\nDisallow: /\nAllow: ${rule}\n`, path), true, rule);
+  }
+  // The path may arrive raw too, and what a rule escapes stays distinct from the character itself where that matters.
+  assert.equal(ok('User-agent: *\nDisallow: /caf%C3%A9\n', '/caf\u00E9/x'), false);
+  assert.equal(ok('User-agent: *\nDisallow: /a%2Fb\n', '/a/b'), true);
+  assert.equal(ok('User-agent: *\nDisallow: /a%3Fb\n', '/a?b'), true);
+  assert.equal(ok('User-agent: *\nDisallow: /caf\u00E9\n', '/cafe/x'), true);
+  assert.equal(ok('User-agent: *\nDisallow: /100%\n', '/100%/x'), false); // a % that starts no escape is itself
 });
 test('Crawl-delay is read for the chosen group', () => {
   const t = 'User-agent: *\nCrawl-delay: 10\nDisallow: /x\n\nUser-agent: LocalAI-feed-reader\nCrawl-delay: 2.5\n';
@@ -127,14 +156,15 @@ test('readRobots: a timeout, a 500, a 403, a refused host and a status-less fail
 });
 test('readRobots: a body that is not robots.txt text is unreadable', async () => {
   const bad = ['<!doctype html><html><body>Not found</body></html>', '  <html>\nUser-agent: *\nDisallow:\n</html>', '\uFEFF<?xml version="1.0"?><x/>',
-    'PK\u0003\u0004\u0000\u0000binary', '\uFFFD\uFFFD\uFFFDJFIF', 'Welcome to our site.\nNothing to see here.', '{"error": "not found"}\nmore\nlines here\n', 'Page: one\nTitle: two\n'];
+    'Sitemap: gone\nplease go away', 'Sitemap: https://example.com/s.xml\nSitemap: https://example.com/t.xml\nSitemap: https://example.com/u.xml\nsorry, we are closed',
+    'Crawl-delay: 5\nHost: example.com\n???\n', 'PK\u0003\u0004\u0000\u0000binary', '\uFFFD\uFFFD\uFFFDJFIF', 'Welcome to our site.\nNothing to see here.', '{"error": "not found"}\nmore\nlines here\n', 'Page: one\nTitle: two\n'];
   for (const text of bad) {
     const r = await readRobots(fetcherOf(body(text)), 'example.com');
     assert.deepEqual(r, { state: 'unreadable', reason: 'the answer is not robots.txt text', code: 'robots_unparsable' }, text);
   }
 });
 test('readRobots: an empty file, comments only, and a file with a few stray lines are rules', async () => {
-  for (const text of ['', '\n\n', '# nothing here\n', 'Sitemap: https://example.com/sitemap.xml\n', 'User-agent: *\nDisallow: /x\nContent-Signal: search=yes\nstray line\n']) {
+  for (const text of ['', '\n\n', '# nothing here\n', 'Sitemap: https://example.com/sitemap.xml\n', 'Sitemap: https://example.com/s.xml\nHost: example.com\n', 'User-agent: *\nDisallow: /x\nContent-Signal: search=yes\nstray line\n']) {
     const r = await readRobots(fetcherOf(body(text)), 'example.com');
     assert.equal(r.state, 'rules', JSON.stringify(text)); assert.equal(r.crawlDelay, null);
   }

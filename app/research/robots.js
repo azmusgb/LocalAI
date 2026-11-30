@@ -7,7 +7,8 @@
 //   { state: 'unreadable', reason, code }      it failed, timed out or is not robots.txt text: nothing is allowed
 // Nothing is cached here; the caller decides how long an answer is good for.
 //
-// Matching follows RFC 9309: the group for our product token (compared without case) is used, else the group for *;
+// Matching follows RFC 9309: the group for our product token (compared without case; a version after "/" on the
+// User-agent line is not part of the token) is used, else the group for *;
 // the longest matching rule decides and Allow wins a tie; * matches any run of characters and a final $ anchors the end.
 // Matching is done with indexOf, not a regular expression built from the file, which comes from the internet.
 
@@ -17,22 +18,35 @@ const TOKEN = USER_AGENT.split('/')[0];
 const MAX_CHARS = 512000; // the part of the file that is read, as crawlers do (RFC 9309 asks for at least 500 KiB)
 const FIELD = /^([A-Za-z][A-Za-z0-9_-]*)[ \t]*:(.*)$/;
 const CORE = new Set(['user-agent', 'allow', 'disallow', 'crawl-delay', 'sitemap']);
+const ACCESS = new Set(['user-agent', 'allow', 'disallow']);
 const UNRESERVED = /^[A-Za-z0-9\-._~]$/;
+// An escape as written, or one character that a URL does not carry as itself: anything but the unreserved characters
+// and the reserved ones that have a meaning in a path or query (which stay as written, and stay distinct from their
+// escapes: "/a%2Fb" is not "/a/b"). * and $ are among those kept, so a rule's wildcard and end anchor are untouched.
+const ESCAPE_OR_RAW = /%[0-9a-fA-F]{2}|[^A-Za-z0-9\-._~/?#[\]@!$&'()*+,;=:%]/gu;
 
-// Percent-escapes written one way, so "/a%2fb" and "/a%2Fb" compare equal and "%7Euser" equals "~user".
+// A rule and a path written one way before they are compared (RFC 9309 2.2.2): what a URL would escape is escaped
+// (non-ASCII as its UTF-8 bytes, and space, ", <, >, {, } and the like), escapes are upper case, and an escaped
+// unreserved character is the character. So "/caf\u00E9" matches "/caf%C3%A9", "/a b" matches "/a%20b", and "%7Euser" is "~user".
 function normalise(path) {
-  return String(path).replace(/%([0-9a-fA-F]{2})/g, (whole, hex) => {
-    const ch = String.fromCharCode(parseInt(hex, 16));
-    return UNRESERVED.test(ch) ? ch : '%' + hex.toUpperCase();
+  return String(path).replace(ESCAPE_OR_RAW, found => {
+    if (found.length === 3 && found[0] === '%') {
+      const ch = String.fromCharCode(parseInt(found.slice(1), 16));
+      return UNRESERVED.test(ch) ? ch : found.toUpperCase();
+    }
+    let out = '';
+    for (const byte of Buffer.from(found, 'utf8')) out += '%' + byte.toString(16).toUpperCase().padStart(2, '0');
+    return out;
   });
 }
 
-// The file as groups. Never throws: text that is not robots.txt gives no groups and counts that say so.
-// `lines` are the lines that are neither blank nor a comment, `fields` those shaped "name: value", `known` those
-// whose name is one robots.txt defines.
+// The file as groups, or null when there is no text to parse (which isAllowed reads as "not allowed"). Never throws:
+// text that is not robots.txt gives no groups and counts that say so. `lines` are the lines that are neither blank nor
+// a comment, `fields` those shaped "name: value", `known` those whose name is one robots.txt defines, `access` the
+// User-agent, Allow and Disallow lines.
 function parseRobots(text) {
-  const rules = { groups: [], lines: 0, fields: 0, known: 0 };
-  if (typeof text !== 'string') return rules;
+  if (typeof text !== 'string') return null;
+  const rules = { groups: [], lines: 0, fields: 0, known: 0, access: 0 };
   let s = text.length > MAX_CHARS ? text.slice(0, MAX_CHARS) : text;
   if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
   let group = null, open = false; // open: the last line was a User-agent line, so the next one joins the same group
@@ -46,9 +60,12 @@ function parseRobots(text) {
     rules.fields++;
     const name = m[1].toLowerCase(), value = m[2].trim();
     if (CORE.has(name)) rules.known++;
+    if (ACCESS.has(name)) rules.access++;
     if (name === 'user-agent') {
       if (!open) { group = { agents: [], rules: [], crawlDelay: null }; rules.groups.push(group); open = true; }
-      if (value) group.agents.push(value.toLowerCase());
+      // The product token only: "LocalAI-feed-reader/1" names the same crawler as "LocalAI-feed-reader".
+      const agent = value.split('/')[0].trim().toLowerCase();
+      if (agent) group.agents.push(agent);
     } else if (name === 'allow' || name === 'disallow') {
       open = false;
       // An empty value restricts nothing, and a pattern is a path: one that starts with neither / nor * is ignored.
@@ -87,7 +104,11 @@ function matches(pattern, path) {
   return !anchored || at === path.length;
 }
 
+// May this user agent fetch this path? Only a rules object from parseRobots can say yes: with anything else (null,
+// undefined, a readRobots answer passed by mistake) the answer is false, so a missing or unread robots.txt can never
+// read as "allowed" here. A host with no robots.txt is the caller's own explicit case (readRobots' `none`).
 function isAllowed(rules, userAgentToken, pathWithQuery) {
+  if (!rules || typeof rules !== 'object' || !Array.isArray(rules.groups)) return false;
   let path = typeof pathWithQuery === 'string' ? pathWithQuery : '';
   if (path[0] !== '/') path = '/' + path;
   path = normalise(path);
@@ -112,11 +133,14 @@ function crawlDelayFor(rules, userAgentToken) {
 const unreadable = (reason, code) => ({ state: 'unreadable', reason, code });
 
 // Is this text a robots.txt? An empty file, or one with only comments, is (it restricts nothing). A file with content
-// must have at least one robots.txt line, and most of its lines must be "name: value" lines. Markup and binary are not.
+// must have at least one robots.txt line, and most of its lines must be "name: value" lines; and a file with no
+// User-agent, Allow or Disallow line may not have any line that is not "name: value" (a Sitemap line above an error
+// message is not a robots.txt). Markup and binary are not.
 function recognisable(text, rules) {
   if (text.indexOf('\u0000') >= 0 || text.indexOf('\uFFFD') >= 0) return false;
   if (/^\uFEFF?\s*</.test(text)) return false;
   if (!rules.lines) return true;
+  if (!rules.access && rules.fields < rules.lines) return false;
   return rules.known > 0 && rules.fields * 2 >= rules.lines;
 }
 
