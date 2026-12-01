@@ -1718,7 +1718,7 @@ input::placeholder,textarea::placeholder{color:var(--ui-muted);font-weight:400}
 .offline-banner__text{flex:1;min-width:0;margin:0}
 .offline-banner__retry.btn-outline{min-height:var(--ui-target);padding:0 14px;flex:none}
 .offline-banner:has(.offline-banner__alt){flex-wrap:wrap}
-.offline-banner__alt{order:3;flex:1 0 100%;display:grid;gap:6px;padding-left:32px}
+.offline-banner__alt{order:3;flex:1 0 100%;display:grid;gap:6px;padding-left:calc(20px + var(--ui-s-3))}
 .offline-banner__alt p{margin:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 .offline-banner__open.btn-primary{min-height:var(--ui-target);display:inline-flex;align-items:center;padding:0 14px;text-decoration:none}
 .offline-banner__hint{font-size:var(--ui-fs-2);color:var(--ui-muted)}
