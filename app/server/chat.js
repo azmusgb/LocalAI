@@ -18,8 +18,42 @@ const HUB_CONTEXT = /\n---\nContext \(page facts from a link/;
 // The home hub's prompt (Pi Hub's House questions), as app/run-cards.js readableTitle knows it.
 const HUB_PROMPT = /^you are the voice of a family's home hub\b/i;
 function createChat(ctx) {
-  const { ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, MODEL, OLLAMA_URL, coordinator, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, aboutApplianceBlock, accessAddresses, activeRunControllers, capabilityPrompt, createChatExecution, factSuggestions, fitMessages, getCapabilitiesSnapshot, isAboutLocalAi, json, keepLongAnswer, modelFetch, modelFetchWithTimeout, projectNotes, projectStore, readBody, recordActivity, recordTurnArtifact, runLedger, sanitizeMessages, searxSearch, selfChange, storageError, voiceFacts, voiceTimeZone, piHub } = ctx;
+  const { ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, CHAT_TOTAL_TIMEOUT_MS, MODEL, OLLAMA_URL, REASONING_HEARTBEAT_MS, THINKING_SETTINGS, coordinator, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, aboutApplianceBlock, accessAddresses, activeRunControllers, capabilityPrompt, createChatExecution, factSuggestions, fitMessages, getCapabilitiesSnapshot, isAboutLocalAi, json, keepLongAnswer, modelFetch, modelFetchWithTimeout, projectNotes, projectStore, readBody, recordActivity, recordTurnArtifact, runLedger, sanitizeMessages, searxSearch, selfChange, storageError, trackModelUsage, voiceFacts, voiceTimeZone, piHub } = ctx;
   const chatReaders = piHub ? createChatReaders({ piHub }) : [];
+  const totalLimitMs = Number.isFinite(Number(CHAT_TOTAL_TIMEOUT_MS)) && Number(CHAT_TOTAL_TIMEOUT_MS) > 0
+    ? Number(CHAT_TOTAL_TIMEOUT_MS)
+    : Math.max((Number(CHAT_MODEL_TIMEOUT_MS) || 180000) * 3, 600000);
+  const reasoningHeartbeatMs = Number.isFinite(Number(REASONING_HEARTBEAT_MS)) && Number(REASONING_HEARTBEAT_MS) >= 50
+    ? Number(REASONING_HEARTBEAT_MS)
+    : 2000;
+
+  // Per-request or model-specific thinking setting (boolean or Ollama level string like 'low'|'medium'|'high').
+  // Never forces thinking off globally; honors explicit request setting first, then model-specific map.
+  function resolveThinkOption(body, modelName) {
+    if (typeof body?.think === 'boolean') return body.think;
+    if (typeof body?.think === 'string' && /^(low|medium|high)$/i.test(body.think.trim())) return body.think.trim().toLowerCase();
+    const map = THINKING_SETTINGS && typeof THINKING_SETTINGS === 'object' ? THINKING_SETTINGS : null;
+    if (map && Object.prototype.hasOwnProperty.call(map, modelName)) return map[modelName];
+    return undefined;
+  }
+
+  // Extract Ollama inference diagnostics safely (null when missing/invalid/zero duration; never NaN or Infinity).
+  const safeCount = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+  const safeNsToMs = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v / 1e6) : null);
+  function extractOllamaMetrics(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    const loadMs = safeNsToMs(payload.load_duration);
+    const promptTokens = safeCount(payload.prompt_eval_count);
+    const promptEvalMs = safeNsToMs(payload.prompt_eval_duration);
+    const outputTokens = safeCount(payload.eval_count);
+    const evalMs = safeNsToMs(payload.eval_duration);
+    const totalMs = safeNsToMs(payload.total_duration);
+    const tokensPerSec = (outputTokens !== null && typeof payload.eval_duration === 'number' && Number.isFinite(payload.eval_duration) && payload.eval_duration > 0)
+      ? Math.round((outputTokens / (payload.eval_duration / 1e9)) * 10) / 10
+      : null;
+    if ([loadMs, promptTokens, promptEvalMs, outputTokens, evalMs, totalMs].every(v => v === null)) return null;
+    return { loadMs, promptTokens, promptEvalMs, outputTokens, evalMs, totalMs, tokensPerSec };
+  }
 
   // What this turn can and did do, from the request the server holds, never from the model: a chat turn has no tools, so
   // it cannot have changed, run or tested anything, and it cannot see the appliance beyond the snapshot it is given.
@@ -242,27 +276,35 @@ function createChat(ctx) {
       runLedger.update(execution.id, { meta: { privacy: { class: prep.route.class, why: prep.route.why }, ...projectMemory.runMeta(prep.memory, local.notesSent) } });
       const started = Date.now();
       const cloud = await cloudAnswer(prep, signal);
-      let content, used;
+      let content, used, metrics = null;
       if (cloud) ({ content, used } = cloud);
       else {
         if (signal?.aborted) throw cancelError(signal);
-        const r = await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          ...(signal ? { signal } : {}),
-          body: JSON.stringify({
-            model: prep.model,
-            messages: local.messages,
-            stream: false,
-            keep_alive: TEXT_KEEP_ALIVE,
-            options: { num_ctx: TEXT_NUM_CTX }
-          })
-        }, CHAT_MODEL_TIMEOUT_MS);
-
-        const raw = await r.text();
+        const think = resolveThinkOption(body, prep.model);
+        const releaseUsage = typeof trackModelUsage === 'function' ? trackModelUsage(prep.model) : () => {};
+        let raw, r;
+        try {
+          r = await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            ...(signal ? { signal } : {}),
+            body: JSON.stringify({
+              model: prep.model,
+              messages: local.messages,
+              stream: false,
+              ...(think !== undefined ? { think } : {}),
+              keep_alive: TEXT_KEEP_ALIVE,
+              options: { num_ctx: TEXT_NUM_CTX }
+            })
+          }, CHAT_MODEL_TIMEOUT_MS);
+          raw = await r.text();
+        } finally {
+          releaseUsage();
+        }
         if (!r.ok) throw new Error(`Intelligence service HTTP ${r.status}: ${raw.slice(0, 500)}`);
         const j = JSON.parse(raw);
         content = j?.message?.content || '';
+        metrics = extractOllamaMetrics(j);
         used = usedLocal(prep);
       }
       // An answer that arrived after the caller left is not recorded as one.
@@ -274,7 +316,7 @@ function createChat(ctx) {
         body.webSearch === true ? 'research' : 'chat',
         body.webSearch === true ? 'Researched with AI' : 'Asked AI',
         (lastUser?.content || '').slice(0, 180),
-        { model: used.model, provider: used.provider, elapsedMs, sources: prep.sources.length, runId: execution.id }
+        { model: used.model, provider: used.provider, elapsedMs, sources: prep.sources.length, runId: execution.id, ...(metrics ? { metrics } : {}) }
       );
       const artifact = recordTurnArtifact(
         content.slice(0, 420),
@@ -284,9 +326,9 @@ function createChat(ctx) {
       );
       runLedger.complete(execution.id, {
         summary: content.slice(0, 420),
-        output: { text: content.slice(0, 40000), model: used.model, elapsedMs, sources: prep.sources },
+        output: { text: content.slice(0, 40000), model: used.model, elapsedMs, sources: prep.sources, ...(metrics ? { metrics } : {}) },
         artifactIds: artifact?.id ? [artifact.id] : [],
-        meta: { model: used.model, route: used, elapsedMs, sources: prep.sources.length, ...ownerFacts.runMeta(prep.facts, { sent: local.factsSent, cloud: !!cloud }), ...(body.voice === true || body.voiceRun === true ? { voice: true } : {}) }
+        meta: { model: used.model, route: used, elapsedMs, sources: prep.sources.length, ...(metrics ? { metrics } : {}), ...ownerFacts.runMeta(prep.facts, { sent: local.factsSent, cloud: !!cloud }), ...(body.voice === true || body.voiceRun === true ? { voice: true } : {}) }
       });
       keepLongAnswer(execution.id, content.slice(0, 40000));
 
@@ -295,6 +337,7 @@ function createChat(ctx) {
         model: used.model,
         route: used,
         elapsedMs,
+        ...(metrics ? { metrics } : {}),
         sources: prep.sources,
         runId: execution.id
       };
@@ -316,14 +359,24 @@ function createChat(ctx) {
     // (Ollama loading a model, or stalling mid-stream). The browser waits a little longer than this before it says the
     // reply stalled (app/public/app.js streamChat), so the server's own error arrives first while it is alive.
     let idleTimer = null;
+    let totalTimer = null;
     let stalled = false;
+    let timedOut = false;
     let lastOut = Date.now(); // when the browser was last sent anything: the start, the headers, each event
+    let releaseUsage = () => {};
     const armIdle = () => {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         stalled = true;
         controller?.abort(new Error(`No reply after ${Math.round(CHAT_MODEL_TIMEOUT_MS / 1000)} s`));
       }, CHAT_MODEL_TIMEOUT_MS);
+    };
+    const armTotal = () => {
+      clearTimeout(totalTimer);
+      totalTimer = setTimeout(() => {
+        timedOut = true;
+        controller?.abort(new Error(`Request exceeded total limit of ${Math.round(totalLimitMs / 1000)} s`));
+      }, totalLimitMs);
     };
     try {
       const body = await readBody(req);
@@ -332,6 +385,7 @@ function createChat(ctx) {
       controller = new AbortController();
       activeRunControllers.set(execution.id, controller);
       armIdle();
+      armTotal();
       // The browser names the wait after which it gives up on a quiet stream (stallMs, app/public/app.js streamChat). A
       // close after the server has been quiet that long is that stall: recorded as one (failed, with what arrived), as
       // the server's own stall is. A Stop or a closed tab sooner, or from a caller that named no wait, is cancelled.
@@ -374,11 +428,15 @@ function createChat(ctx) {
       if (controller.signal.aborted) throw cancelError(controller.signal);
       const used = cloud ? cloud.used : usedLocal(prep);
       send('meta', { model: used.model, route: used, sources: prep.sources, runId: execution.id });
+      let metrics = null;
+      let reasoningChunks = 0;
       if (cloud) {
         full = cloud.content;
         send('token', { text: full });
       } else {
         armIdle();
+        const think = resolveThinkOption(body, prep.model);
+        releaseUsage = typeof trackModelUsage === 'function' ? trackModelUsage(prep.model) : () => {};
         // modelFetch: no 300 s limit on Ollama's first byte while it reads a long prompt behind other work.
         const upstream = await modelFetch(`${OLLAMA_URL}/api/chat`, {
           method: 'POST',
@@ -388,6 +446,7 @@ function createChat(ctx) {
             model: prep.model,
             messages: local.messages,
             stream: true,
+            ...(think !== undefined ? { think } : {}),
             keep_alive: TEXT_KEEP_ALIVE,
             options: { num_ctx: TEXT_NUM_CTX }
           })
@@ -402,11 +461,56 @@ function createChat(ctx) {
         const reader = upstream.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
+        let currentPhase = 'loading';
+        let lastReasoningPing = 0;
+        const processLine = (line) => {
+          if (!line) return;
+          let item;
+          try { item = JSON.parse(line); } catch { return; }
+          if (!item || typeof item !== 'object') return;
+          if (item.error) throw new Error(`Intelligence service error: ${String(item.error).slice(0, 400)}`);
+          const thinking = typeof item?.message?.thinking === 'string' ? item.message.thinking : '';
+          const chunk = typeof item?.message?.content === 'string' ? item.message.content : '';
+          const hasTools = Array.isArray(item?.message?.tool_calls) && item.message.tool_calls.length > 0;
+          // Meaningful progress (reasoning, answer tokens, tool calls, or completion) resets the idle stall timer;
+          // empty or malformed noise does not mask a genuinely stalled upstream.
+          if (thinking) {
+            armIdle();
+            reasoningChunks++;
+            const now = Date.now();
+            if (currentPhase !== 'reasoning' || now - lastReasoningPing >= reasoningHeartbeatMs) {
+              currentPhase = 'reasoning';
+              lastReasoningPing = now;
+              send('status', { phase: 'reasoning', runId: execution.id });
+            }
+          }
+          if (hasTools) {
+            armIdle();
+            if (currentPhase !== 'tool_execution') {
+              currentPhase = 'tool_execution';
+              send('status', { phase: 'tool_execution', runId: execution.id });
+            }
+          }
+          if (chunk) {
+            armIdle();
+            if (currentPhase === 'reasoning') {
+              currentPhase = 'answering';
+              send('status', { phase: 'answering', runId: execution.id });
+            } else {
+              currentPhase = 'answering';
+            }
+            full += chunk;
+            send('token', { text: chunk });
+          }
+          if (item.done === true) {
+            armIdle();
+            metrics = extractOllamaMetrics(item);
+          }
+        };
 
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          armIdle();
           buffer += decoder.decode(value, { stream: true });
 
           while (true) {
@@ -414,17 +518,11 @@ function createChat(ctx) {
             if (nl < 0) break;
             const line = buffer.slice(0, nl).trim();
             buffer = buffer.slice(nl + 1);
-            if (!line) continue;
-
-            let item;
-            try { item = JSON.parse(line); } catch { continue; }
-            const chunk = item?.message?.content || '';
-            if (chunk) {
-              full += chunk;
-              send('token', { text: chunk });
-            }
+            processLine(line);
           }
         }
+        const trailing = (buffer + decoder.decode()).trim();
+        if (trailing) processLine(trailing);
       }
 
       const elapsedMs = Date.now() - started;
@@ -433,7 +531,7 @@ function createChat(ctx) {
         body.webSearch === true ? 'research' : 'chat',
         body.webSearch === true ? 'Researched with AI' : 'Asked AI',
         (lastUser?.content || '').slice(0, 180),
-        { model: used.model, provider: used.provider, elapsedMs, sources: prep.sources.length, runId: execution.id }
+        { model: used.model, provider: used.provider, elapsedMs, sources: prep.sources.length, runId: execution.id, ...(metrics ? { metrics } : {}) }
       );
       const artifact = recordTurnArtifact(
         full.slice(0, 420),
@@ -443,37 +541,38 @@ function createChat(ctx) {
       );
       runLedger.complete(execution.id, {
         summary: full.slice(0, 420),
-        output: { text: full.slice(0, 40000), model: used.model, elapsedMs, sources: prep.sources },
+        output: { text: full.slice(0, 40000), model: used.model, elapsedMs, sources: prep.sources, ...(metrics ? { metrics } : {}) },
         artifactIds: artifact?.id ? [artifact.id] : [],
-        meta: { model: used.model, route: used, elapsedMs, sources: prep.sources.length, ...ownerFacts.runMeta(prep.facts, { sent: local.factsSent, cloud: !!cloud }) }
+        meta: { model: used.model, route: used, elapsedMs, sources: prep.sources.length, ...(metrics ? { metrics } : {}), ...(reasoningChunks > 0 ? { reasoned: true } : {}), ...ownerFacts.runMeta(prep.facts, { sent: local.factsSent, cloud: !!cloud }) }
       });
       keepLongAnswer(execution.id, full.slice(0, 40000));
 
-      send('done', { elapsedMs, model: used.model, route: used, sources: prep.sources, runId: execution.id });
+      send('done', { elapsedMs, model: used.model, route: used, sources: prep.sources, runId: execution.id, ...(metrics ? { metrics } : {}) });
       res.end();
       suggestFact(body, { route: used, content: full, runId: execution.id }, access);
     } catch (e) {
       const current = execution ? runLedger.get(execution.id) : null;
-      const cancelled = !stalled && (current?.status === 'cancelled' || (controller?.signal.aborted && current?.status !== 'failed'));
-      if (execution && !cancelled) runLedger.fail(execution.id, stalled ? controller.signal.reason : e);
-      // A stall keeps what had arrived, marked as stalled: the run view draws it cut off with Try again, after a reload
-      // too, and the run's card shows the stall (app/run-cards.js), never the part answer as an answer.
-      if (execution && stalled) runLedger.update(execution.id, { output: { text: full.slice(0, 40000), stalled: true } });
+      const cancelled = !stalled && !timedOut && (current?.status === 'cancelled' || (controller?.signal.aborted && current?.status !== 'failed'));
+      if (execution && !cancelled) runLedger.fail(execution.id, (stalled || timedOut) ? controller.signal.reason : e);
+      // A stall or overall timeout keeps what had arrived, marked as stalled: the run view draws it cut off with Try again.
+      if (execution && (stalled || timedOut)) runLedger.update(execution.id, { output: { text: full.slice(0, 40000), stalled: stalled || undefined, timedOut: timedOut || undefined } });
       if (!res.headersSent) {
         if (!res.destroyed) {
           if (cancelled) json(res, 409, { error: 'Run cancelled', runId: execution?.id || null });
-          // Before the stream started (search, say): the run exists, so say which, and that it stalled.
-          else if (stalled) json(res, 504, { error: String(controller.signal.reason?.message || 'No reply'), runId: execution.id, stalled: true });
+          // Before the stream started (search, say): the run exists, so say which, and that it stalled or timed out.
+          else if (stalled || timedOut) json(res, 504, { error: String(controller.signal.reason?.message || 'No reply'), runId: execution.id, ...(stalled ? { stalled: true } : {}), ...(timedOut ? { timedOut: true } : {}) });
           else storageError(res,e,500);
         }
       } else {
         try {
-          res.write(`event: ${cancelled ? 'cancelled' : 'error'}\ndata: ${JSON.stringify(cancelled ? { runId: execution.id } : { error: String((stalled ? controller.signal.reason : e)?.message || e), runId: execution?.id || null, ...(stalled ? { stalled: true } : {}) })}\n\n`);
+          res.write(`event: ${cancelled ? 'cancelled' : 'error'}\ndata: ${JSON.stringify(cancelled ? { runId: execution.id } : { error: String(((stalled || timedOut) ? controller.signal.reason : e)?.message || e), runId: execution?.id || null, ...(stalled ? { stalled: true } : {}), ...(timedOut ? { timedOut: true } : {}) })}\n\n`);
           res.end();
         } catch {}
       }
     } finally {
       clearTimeout(idleTimer);
+      clearTimeout(totalTimer);
+      try { releaseUsage(); } catch {}
       if (execution) activeRunControllers.delete(execution.id);
     }
   }
