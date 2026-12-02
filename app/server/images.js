@@ -4,7 +4,7 @@
 // Moved from server.js unchanged (the server split: docs/superpowers/specs/2026-10-18-server-split-design.md). ctx holds
 // what this code uses from the rest of the server.
 function createImages(ctx) {
-  const { COMFY_URL, IMAGE_ESTIMATES, IMAGE_PROMPT_MODEL, MODEL, OLLAMA_URL, URL, buildImageModelCatalog, cleanRunId, comfyOptions, fetchWithTimeout, getCheckpointNames, imageEngines, json, modelFetchWithTimeout, readBody, recordActivity, recordArtifact, runLedger, titleFromText, unloadTextModel, warmTextModel } = ctx;
+  const { COMFY_URL, IMAGE_ESTIMATES, IMAGE_PROMPT_MODEL, MODEL, OLLAMA_URL, URL, buildImageModelCatalog, cleanRunId, comfyOptions, fetchWithTimeout, getCheckpointNames, imageEngines, json, modelFetchWithTimeout, readBody, recordActivity, recordArtifact, runLedger, titleFromText, unloadTextModel, unloadResidentModels, warmTextModel, modelUsageTracker, checkExternalGpuBusy } = ctx;
   // Every model list the image engines need, from ComfyUI's object_info. A node type that isn't installed
   // (UnetLoaderGGUF before ComfyUI-GGUF) just yields an empty list. UNETLoader lists models/diffusion_models and
   // CLIPLoader lists models/text_encoders (plus models/clip), which Z-Image Turbo needs.
@@ -200,8 +200,44 @@ function createImages(ctx) {
         retryRequest: { path: '/api/images/generate', body: { prompt: original, engine: engine.id, checkpoint: engine.id === 'custom' ? checkpoint : undefined, negativePrompt: body.negativePrompt, aspect: body.aspect, width, height, steps, cfg, style, count, upscale: !!upscaler, enhance, preview: preview || undefined, previewOf: fromPreview?.id, seed: fromPreview ? seed : undefined, threadId: cleanRunId(body.threadId) || undefined } }
       });
       runLedger.start(execution.id, editing ? 'Image edit started' : 'Image generation started');
+      // Verify GPU ownership before starting ComfyUI: never unload a model serving active internal inference,
+      // and query Ollama /api/ps to unload actual resident models (not just the configured default MODEL).
+      const activeModels = typeof modelUsageTracker?.activeModels === 'function' ? modelUsageTracker.activeModels() : [];
+      if (activeModels.length > 0) {
+        const err = new Error(`GPU is busy with active local inference (${activeModels.join(', ')}). Wait for it to finish or cancel it before generating images.`);
+        err.status = 503;
+        err.code = 'GPU_BUSY';
+        throw err;
+      }
+      if (typeof checkExternalGpuBusy === 'function') {
+        const ext = await checkExternalGpuBusy();
+        if (ext?.busy) {
+          const err = new Error(ext.reason || 'GPU is busy with an external workload. Retry after it finishes.');
+          err.status = 503;
+          err.code = 'GPU_BUSY';
+          throw err;
+        }
+      }
       imageJobsActive++; tookGpu = true;
-      await unloadTextModel({ url: OLLAMA_URL, model: MODEL });
+      if (typeof unloadResidentModels === 'function') {
+        const handoff = await unloadResidentModels({ fetch: fetchWithTimeout, url: OLLAMA_URL, keepModels: activeModels });
+        if (!handoff.ok && handoff.failed?.length > 0) {
+          const err = new Error(`Could not release resident GPU model(s) before image generation: ${handoff.failed.map(f => `${f.model} (${f.error})`).join(', ')}`);
+          err.status = 503;
+          err.code = 'GPU_UNLOAD_FAILED';
+          throw err;
+        }
+        // If /api/ps returned an HTTP error (Ollama is up but refused/errored), fail closed rather than OOMing the GPU.
+        // If Ollama itself is unreachable (ECONNREFUSED / down), no Ollama model is holding VRAM so ComfyUI may proceed.
+        if (!handoff.ok && handoff.psError && /^HTTP \d+/i.test(handoff.psError)) {
+          const err = new Error(`Could not verify resident Ollama models before image generation (${handoff.psError}).`);
+          err.status = 503;
+          err.code = 'GPU_UNLOAD_FAILED';
+          throw err;
+        }
+      } else if (typeof unloadTextModel === 'function') {
+        await unloadTextModel({ url: OLLAMA_URL, model: MODEL });
+      }
 
       let prompt = fromPreview?.meta?.improvedPrompt || original;
       if (enhance) {
@@ -258,11 +294,11 @@ function createImages(ctx) {
     } catch (e) {
       if (execution) runLedger.fail(execution.id, e);
       const run = execution ? { runId: execution.id } : {};
-      if (e.status) return json(res, e.status, { error: e.message, ...run });
+      if (e.status) return json(res, e.status, { error: e.message, ...(e.code ? { code: e.code } : {}), ...run });
       json(res, e.statusCode || 500, { error: String(e.message || e), ...(e.code ? { code: e.code } : {}), ...run });
     }
     finally {
-      if (tookGpu && --imageJobsActive === 0) warmText();
+      if (tookGpu && --imageJobsActive === 0 && !(modelUsageTracker?.activeCount?.() > 0)) warmText();
     }
   }
   async function apiImageView(req, res, urlObj) {

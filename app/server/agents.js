@@ -9,7 +9,8 @@ const { label: routeLabel } = require('../model-router');
 function withRouteText(m) { const t = m && m.route && typeof m.route === 'object' ? routeLabel(m.route) : ''; return t ? { ...m, routeText: t } : m; }
 
 function createAgents(ctx) {
-  const { APPROVALS_STORE, APP_DIR, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText } = ctx;
+  const { APPROVALS_STORE, APP_DIR, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage } = ctx;
+  const track = m => (typeof trackModelUsage === 'function' ? trackModelUsage(m) : () => {});
   // What a restart would interrupt now. The host's auto-deploy holds an update while this says busy (docs/DEPLOY.md).
   // The orchestrator is only asked once something has created it: before that nothing of its can be running, and
   // creating it here would settle records from before the restart as a side effect.
@@ -20,8 +21,11 @@ function createAgents(ctx) {
   }
   async function runLocalModel(prompt, system='You are a concise local AI assistant.', timeoutMs=180000, model=MODEL){
     const selectedModel=String(model||MODEL).trim()||MODEL;
-    const r=await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:selectedModel,messages:fitMessages([{role:'system',content:system},{role:'user',content:String(prompt).slice(0,50000)}]),stream:false,keep_alive:TEXT_KEEP_ALIVE,options:{num_ctx:TEXT_NUM_CTX}})},timeoutMs);
-    const raw=await r.text(); if(!r.ok)throw new Error(`Intelligence service HTTP ${r.status}: ${raw.slice(0,400)}`); const j=JSON.parse(raw); return j?.message?.content||'';
+    const release=track(selectedModel);
+    try{
+      const r=await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:selectedModel,messages:fitMessages([{role:'system',content:system},{role:'user',content:String(prompt).slice(0,50000)}]),stream:false,keep_alive:TEXT_KEEP_ALIVE,options:{num_ctx:TEXT_NUM_CTX}})},timeoutMs);
+      const raw=await r.text(); if(!r.ok)throw new Error(`Intelligence service HTTP ${r.status}: ${raw.slice(0,400)}`); const j=JSON.parse(raw); return j?.message?.content||'';
+    }finally{release()}
   }
   async function runEngineeringPlannerModel(prompt, system, timeoutMs=ENGINEERING_MODEL_TIMEOUT_MS){
     const started=Date.now();
@@ -175,13 +179,14 @@ function createAgents(ctx) {
   const missionModelQueue=require('../agent-runtime').createModelQueue({concurrency:Number.isSafeInteger(MISSION_MODEL_CONCURRENCY)&&MISSION_MODEL_CONCURRENCY>0?MISSION_MODEL_CONCURRENCY:1});
   function getSpecialistOrchestrator(){
    if(specialistOrchestrator)return specialistOrchestrator;
+   const rawTurn=require('../agent-runtime').createOllamaTurn({ollamaUrl:OLLAMA_URL,numCtx:MISSION_NUM_CTX,keepAlive:TEXT_KEEP_ALIVE});
    specialistOrchestrator=require('../agent-orchestrator')({
     dataDir:DATA_DIR,storage,ollamaUrl:OLLAMA_URL,defaultModel:MODEL,fetchWithTimeout,runLocalModel,coordinator,
     knowledgeStore,knowledgeScore,searxSearch,researchStore,recordActivity,
     projectRoot:APP_DIR,
     // Mission turns use a context sized to fit the GPU (text-context.js MISSION_NUM_CTX), one model turn at a time, and
     // an opening-evidence budget that keeps the first prompt to about a minute of reading.
-    runAgentTurn:require('../agent-runtime').createOllamaTurn({ollamaUrl:OLLAMA_URL,numCtx:MISSION_NUM_CTX,keepAlive:TEXT_KEEP_ALIVE}),
+    runAgentTurn:async args=>{const rel=track(args?.model||MODEL);try{return await rawTurn(args)}finally{rel()}},
     agentLimits:{maxContextChars:Math.floor((MISSION_NUM_CTX-MISSION_ANSWER_RESERVE)*3.5)},
     numCtx:MISSION_NUM_CTX,evidenceTokens:MISSION_EVIDENCE_TOKENS,modelConcurrency:MISSION_MODEL_CONCURRENCY,modelQueue:missionModelQueue,
     groundedTimeoutMs:MISSION_TIMEOUT_MS,coordinatorTimeoutMs:MISSION_TIMEOUT_MS

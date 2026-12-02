@@ -89,9 +89,76 @@ function warmTextModel({ fetch: fetchFn = fetch, url, model, numCtx = TEXT_NUM_C
   return post(fetchFn, url, { model, prompt: '.', stream: false, keep_alive: keepAlive, options: { num_ctx: numCtx, num_predict: 1 } }, 0);
 }
 
-// Unloads the model so an image job has the GPU to itself. Waits at most 2 s. Never throws.
+// Unloads one specific model so an image job has the GPU to itself. Waits at most 2 s. Never throws.
 function unloadTextModel({ fetch: fetchFn = fetch, url, model, waitMs = UNLOAD_WAIT_MS }) {
   return post(fetchFn, url, { model, keep_alive: 0 }, waitMs);
 }
 
-module.exports = { parseNumCtx, parseKeepAlive, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_NUM_CTX, TEXT_KEEP_ALIVE, ANSWER_RESERVE, CHARS_PER_TOKEN, estimateTokens, fitMessages, warmTextModel, unloadTextModel };
+// Tracks internally active Ollama requests by model name so GPU handoff (e.g., ComfyUI) never unloads a model
+// currently serving an active chat, mission, or planner turn.
+function createModelUsageTracker() {
+  const counts = new Map();
+  let total = 0;
+  return {
+    track(model) {
+      const name = String(model || '').trim() || 'default';
+      counts.set(name, (counts.get(name) || 0) + 1);
+      total++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        total = Math.max(0, total - 1);
+        const next = (counts.get(name) || 1) - 1;
+        if (next <= 0) counts.delete(name);
+        else counts.set(name, next);
+      };
+    },
+    activeModels() { return [...counts.keys()]; },
+    activeCount() { return total; },
+    isActive(model) { return (counts.get(String(model || '').trim()) || 0) > 0; }
+  };
+}
+
+// Queries Ollama /api/ps to discover actual resident models (never assuming only the default model is loaded)
+// and unloads only models not listed in keepModels. Returns structured handoff telemetry.
+async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = [], waitMs = UNLOAD_WAIT_MS } = {}) {
+  const root = String(url || '').replace(/\/$/, '');
+  const keep = new Set((Array.isArray(keepModels) ? keepModels : []).map(m => String(m || '').trim()).filter(Boolean));
+  const out = { ok: true, resident: [], unloaded: [], skipped: [], failed: [], psError: null };
+  if (!root) { out.ok = false; out.psError = 'Ollama URL is not configured'; return out; }
+
+  let psPayload = null;
+  try {
+    const res = await fetchFn(`${root}/api/ps`, { method: 'GET' }, waitMs);
+    if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 'no response'}`);
+    psPayload = await res.json();
+  } catch (e) {
+    out.ok = false;
+    out.psError = String(e?.message || e);
+    return out;
+  }
+
+  const models = (Array.isArray(psPayload?.models) ? psPayload.models : [])
+    .map(m => String(m?.name || m?.model || '').trim())
+    .filter(Boolean);
+  out.resident = [...new Set(models)];
+
+  for (const name of out.resident) {
+    if (keep.has(name)) {
+      out.skipped.push(name);
+      continue;
+    }
+    try {
+      const r = await post(fetchFn, root, { model: name, keep_alive: 0 }, waitMs);
+      if (!r || !r.ok) throw new Error(`HTTP ${r?.status || 'timeout'}`);
+      out.unloaded.push(name);
+    } catch (e) {
+      out.ok = false;
+      out.failed.push({ model: name, error: String(e?.message || e) });
+    }
+  }
+  return out;
+}
+
+module.exports = { parseNumCtx, parseKeepAlive, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_NUM_CTX, TEXT_KEEP_ALIVE, ANSWER_RESERVE, CHARS_PER_TOKEN, estimateTokens, fitMessages, warmTextModel, unloadTextModel, unloadResidentModels, createModelUsageTracker };
