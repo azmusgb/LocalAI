@@ -1,0 +1,162 @@
+$ErrorActionPreference = 'Stop'
+
+$ScriptPath = Join-Path $PSScriptRoot '..\host\windows-stack\Start-LocalAI.ps1'
+$InstallerPath = Join-Path $PSScriptRoot '..\host\windows-stack\Install-LocalAI-Startup.ps1'
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw "ASSERTION FAILED: $Message" }
+}
+
+function Assert-Throws {
+    param([scriptblock]$Block, [string]$Pattern, [string]$Message)
+    $threw = $false
+    try {
+        & $Block
+    }
+    catch {
+        $threw = $true
+        if ($Pattern -and ($_.Exception.Message -notmatch $Pattern)) {
+            throw "ASSERTION FAILED: $Message (error '$($_.Exception.Message)' did not match '$Pattern')"
+        }
+    }
+    if (-not $threw) {
+        throw "ASSERTION FAILED: $Message (expected exception was not thrown)"
+    }
+}
+
+# 1. Static AST and portability/safety invariants
+foreach ($file in @($ScriptPath, $InstallerPath)) {
+    $tokens = $null
+    $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+    Assert-True ($errors.Count -eq 0) "$file must parse without syntax errors"
+}
+
+$raw = Get-Content -LiteralPath $ScriptPath -Raw -Encoding UTF8
+Assert-True ($raw -notmatch "ArgumentList\s*'serve'|ollama\.exe\s+serve") "Start-LocalAI.ps1 must never launch raw ollama serve"
+Assert-True ($raw -notmatch "atlas_intelligence\.py|--host\s+0\.0\.0\.0") "Start-LocalAI.ps1 must never launch atlas_intelligence.py or bind 0.0.0.0"
+Assert-True ($raw -notmatch "C:\\Users\\") "Start-LocalAI.ps1 must not hardcode personal profile paths"
+
+# Dot-source functions without running startup
+. $ScriptPath -NoRun
+
+function Write-StackLog { param([string]$Message, [string]$Level = 'INFO') }
+function Start-Sleep { param([int]$Milliseconds = 0, [int]$Seconds = 0) }
+
+$passed = 0
+
+# Test 1: Ollama already healthy -> 0 launches
+$script:launchCalls = @()
+function Test-Http { param([string]$Url) return $true }
+function Get-RunningOllamaProcesses { return @() }
+function Start-Process { param($FilePath, $WorkingDirectory) $script:launchCalls += $FilePath }
+Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 2 -ReadyTimeoutSeconds 2
+Assert-True ($script:launchCalls.Count -eq 0) "Test 1: Ollama healthy must not spawn process"
+$passed++
+
+# Test 2: Ollama delayed startup (ready on 3rd probe) -> 0 launches
+$script:probes = 0
+$script:launchCalls = @()
+function Test-Http { param([string]$Url) $script:probes++; return ($script:probes -ge 3) }
+Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 5 -ReadyTimeoutSeconds 5
+Assert-True ($script:launchCalls.Count -eq 0) "Test 2: Delayed Ollama startup must wait without spawning duplicate"
+$passed++
+
+# Test 3: Ollama process running but slow beyond grace -> 0 launches, succeeds in extended wait
+$script:probes = 0
+$script:launchCalls = @()
+function Wait-Http {
+    param([string]$Url, [int]$TimeoutSeconds)
+    $script:probes++
+    return ($script:probes -ge 2)
+}
+function Get-RunningOllamaProcesses { return @([pscustomobject]@{ ProcessName = 'ollama app'; Id = 9999 }) }
+Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2
+Assert-True ($script:launchCalls.Count -eq 0) "Test 3: Running Ollama process must never trigger duplicate launch"
+$passed++
+
+# Test 4: Ollama process running and stays down -> throws predictably, 0 launches
+$script:launchCalls = @()
+function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $false }
+Assert-Throws { Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2 } 'did not become ready' "Test 4: Stuck Ollama process must fail predictably"
+Assert-True ($script:launchCalls.Count -eq 0) "Test 4: Must not spawn duplicate when existing process is stuck"
+$passed++
+
+# Test 5: Ollama stopped -> launches authoritative ollama app.exe once and becomes ready
+$script:launchCalls = @()
+$script:waitCalls = 0
+function Get-RunningOllamaProcesses { return @() }
+function Resolve-OllamaAppPath { return 'C:\Fake\Ollama\ollama app.exe' }
+function Wait-Http {
+    param([string]$Url, [int]$TimeoutSeconds)
+    $script:waitCalls++
+    return ($script:waitCalls -ge 2)
+}
+Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2
+Assert-True ($script:launchCalls.Count -eq 1 -and $script:launchCalls[0] -eq 'C:\Fake\Ollama\ollama app.exe') "Test 5: Must launch authoritative ollama app.exe exactly once"
+$passed++
+
+# Test 6: Ollama stopped and stays down after launch -> throws predictably
+$script:launchCalls = @()
+function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $false }
+Assert-Throws { Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2 } 'did not become ready' "Test 6: Launch timeout must fail predictably"
+Assert-True ($script:launchCalls.Count -eq 1) "Test 6: Should only attempt launch once"
+$passed++
+
+# Test 7: Atlas already healthy -> 0 task starts
+$script:taskStarts = @()
+function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $true }
+function Get-ScheduledTask { param([string]$TaskName) return [pscustomobject]@{ State = 'Running' } }
+function Start-ScheduledTask { param([string]$TaskName) $script:taskStarts += $TaskName }
+Ensure-AtlasReady -Url 'http://127.0.0.1:8765' -TaskName 'LocalAI Atlas' -GraceSeconds 1 -ReadyTimeoutSeconds 2
+Assert-True ($script:taskStarts.Count -eq 0) "Test 7: Healthy Atlas must not restart task"
+$passed++
+
+# Test 8: Atlas stopped -> starts LocalAI Atlas scheduled task and succeeds
+$script:taskStarts = @()
+$script:atlasWaits = 0
+function Wait-Http {
+    param([string]$Url, [int]$TimeoutSeconds)
+    $script:atlasWaits++
+    return ($script:atlasWaits -ge 2)
+}
+function Get-ScheduledTask { param([string]$TaskName) return [pscustomobject]@{ State = 'Ready' } }
+Ensure-AtlasReady -Url 'http://127.0.0.1:8765' -TaskName 'LocalAI Atlas' -GraceSeconds 1 -ReadyTimeoutSeconds 2
+Assert-True ($script:taskStarts.Count -eq 1 -and $script:taskStarts[0] -eq 'LocalAI Atlas') "Test 8: Stopped Atlas must recover via scheduled task"
+$passed++
+
+# Test 9: Atlas task unhealthy -> throws predictably
+$script:taskStarts = @()
+function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $false }
+Assert-Throws { Ensure-AtlasReady -Url 'http://127.0.0.1:8765' -TaskName 'LocalAI Atlas' -GraceSeconds 1 -ReadyTimeoutSeconds 2 } 'did not become healthy' "Test 9: Unhealthy Atlas must fail predictably"
+$passed++
+
+# Test 10: Installer copies script, records commit/SHA manifest, creates shortcut, and uninstalls cleanly
+$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("localai-startup-test-" + [Guid]::NewGuid().ToString('N'))
+$tempInstall = Join-Path $tempRoot 'install'
+$tempStartup = Join-Path $tempRoot 'startup'
+try {
+    & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup
+    $installedScript = Join-Path $tempInstall 'Start-LocalAI.ps1'
+    $manifestFile = Join-Path $tempInstall '.deploy\startup-script.json'
+    $shortcutFile = Join-Path $tempStartup 'Local AI Stack.lnk'
+    Assert-True (Test-Path -LiteralPath $installedScript) "Test 10: Installer must copy Start-LocalAI.ps1"
+    Assert-True (Test-Path -LiteralPath $manifestFile) "Test 10: Installer must write startup-script.json"
+    Assert-True (Test-Path -LiteralPath $shortcutFile) "Test 10: Installer must create Startup shortcut"
+    $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    $actualHash = (Get-FileHash -LiteralPath $installedScript -Algorithm SHA256).Hash
+    Assert-True ($manifest.sha256 -eq $actualHash) "Test 10: Manifest SHA-256 must match installed script"
+
+    & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup -Uninstall
+    Assert-True (-not (Test-Path -LiteralPath $shortcutFile)) "Test 10: Uninstall must remove shortcut"
+    Assert-True (-not (Test-Path -LiteralPath $manifestFile)) "Test 10: Uninstall must remove manifest"
+    $passed++
+}
+finally {
+    if (Test-Path -LiteralPath $tempRoot) {
+        Remove-Item -LiteralPath $tempRoot -Recurse -Force
+    }
+}
+
+Write-Host "ALL $passed Start-LocalAI and installer regression tests PASSED."
