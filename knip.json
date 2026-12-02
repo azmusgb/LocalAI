@@ -1,0 +1,8 @@
+{
+  "entry": ["app/server.js", "app/public/**/*.{js,mjs}", "tests/*.{cjs,mjs}", "scripts/**/*.{js,mjs}", "host/**/*.mjs", "deploy/stack/ollama-responses-proxy/server.js", "evals/**/*.mjs"],
+  "project": ["app/**/*.js", "scripts/**/*", "host/**/*.mjs", "tests/**/*", "evals/**"],
+  "ignore": ["tests/vendor/**", "app/public/ui/**", "docs/**"],
+  "ignoreBinaries": ["pwsh", "eslint", "stylelint"],
+  "paths": { "/ui/*": ["app/public/ui/*"] },
+  "exclude": ["exports"]
+}
