@@ -187,7 +187,8 @@ function createStatus(ctx) {
         baseUrl: OLLAMA_URL,
         fetchWithTimeout,
         defaultModel: MODEL,
-        timeoutMs: 5000
+        timeoutMs: 5000,
+        includeCapabilities: true
       });
       json(res, 200, { ...runtime, protectedModels: PROTECTED_MODELS() });
     } catch (e) {

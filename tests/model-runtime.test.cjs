@@ -103,3 +103,72 @@ test('loadOllamaModelRuntime fails when installed-model discovery fails', async 
     /HTTP 502/
   );
 });
+
+test('loadOllamaModelRuntime enriches cached /api/show capabilities, context, and offload percentages, with null for unknown', async () => {
+  const showCalls = [];
+  const cache = new Map();
+  const fakeFetch = async (url, opts = {}) => {
+    if (url.endsWith('/api/tags')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          models: [
+            { name: 'qwen3.5:4b-q4_K_M', digest: 'd1', size: 3324000000, details: { family: 'qwen35', parameter_size: '4.2B', quantization_level: 'Q4_K_M' } },
+            { name: 'mystery:latest', digest: 'd2', size: 1000000000 }
+          ]
+        })
+      };
+    }
+    if (url.endsWith('/api/ps')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          models: [{ name: 'qwen3.5:4b-q4_K_M', size: 4000, size_vram: 3000, context_length: 8192 }]
+        })
+      };
+    }
+    if (url.endsWith('/api/show')) {
+      const b = JSON.parse(opts.body);
+      showCalls.push(b.model);
+      if (b.model === 'mystery:latest') return { ok: false, status: 404, json: async () => ({}) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          capabilities: ['completion', 'vision', 'tools', 'thinking'],
+          model_info: { 'qwen35.context_length': 262144 },
+          parameters: 'temperature 1\nnum_ctx 16384\n'
+        })
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const snap1 = await loadOllamaModelRuntime({
+    baseUrl: 'http://ollama:11434',
+    fetchWithTimeout: fakeFetch,
+    defaultModel: 'qwen3.5:4b-q4_K_M',
+    includeCapabilities: true,
+    showCache: cache
+  });
+  assert.deepEqual(snap1.installed[0].capabilities, { tools: true, vision: true, thinking: true, completion: true, raw: ['completion', 'vision', 'tools', 'thinking'] });
+  assert.equal(snap1.installed[0].contextCapacity, 262144);
+  assert.equal(snap1.installed[0].configuredContext, 16384);
+  assert.equal(snap1.installed[0].runtime.gpuOffloadPct, 75);
+  assert.equal(snap1.installed[0].runtime.cpuOffloadPct, 25);
+  // Failed /api/show reports explicit null (unknown), never false
+  assert.deepEqual(snap1.installed[1].capabilities, { tools: null, vision: null, thinking: null, completion: null, raw: null });
+  assert.equal(showCalls.length, 2);
+
+  // Second call hits digest-keyed cache for qwen3.5:4b-q4_K_M
+  await loadOllamaModelRuntime({
+    baseUrl: 'http://ollama:11434',
+    fetchWithTimeout: fakeFetch,
+    defaultModel: 'qwen3.5:4b-q4_K_M',
+    includeCapabilities: true,
+    showCache: cache
+  });
+  assert.equal(showCalls.filter(m => m === 'qwen3.5:4b-q4_K_M').length, 1);
+});
