@@ -32,7 +32,45 @@ function fresh(record, now) {
   return !Number.isFinite(at) || now - at < STALE_MS;
 }
 
-function activeWork({ runs = [], missions = [], specialists = [], inFlight = [], now = Date.now() } = {}) {
+// Summarizes observable external GPU/inference surfaces without claiming request-level certainty where APIs do not provide it:
+// - Ollama /api/ps reports resident models only (cannot distinguish loaded-idle from active external inference).
+// - ComfyUI /queue explicitly reports running and pending jobs.
+function summarizeExternal({ ollamaPs = null, ollamaError = null, comfyQueue = null, comfyError = null } = {}) {
+  let ollama;
+  if (ollamaError || !ollamaPs) {
+    ollama = { state: 'unavailable', residentModels: [], verifiedActive: false, note: 'Ollama /api/ps unavailable' };
+  } else {
+    const models = (Array.isArray(ollamaPs.models) ? ollamaPs.models : [])
+      .map(m => String(m?.name || m?.model || '').trim())
+      .filter(Boolean);
+    ollama = {
+      state: models.length ? 'loaded_unknown_activity' : 'unloaded',
+      residentModels: [...new Set(models)],
+      verifiedActive: false,
+      note: models.length
+        ? 'Ollama /api/ps shows resident models; active external inference cannot be inferred from /api/ps alone'
+        : 'No resident Ollama models'
+    };
+  }
+
+  let comfy;
+  if (comfyError || !comfyQueue) {
+    comfy = { state: 'unavailable', runningCount: null, pendingCount: null, verifiedActive: false };
+  } else {
+    const runningCount = Array.isArray(comfyQueue.queue_running) ? comfyQueue.queue_running.length : 0;
+    const pendingCount = Array.isArray(comfyQueue.queue_pending) ? comfyQueue.queue_pending.length : 0;
+    comfy = {
+      state: (runningCount + pendingCount) > 0 ? 'running' : 'idle',
+      runningCount,
+      pendingCount,
+      verifiedActive: runningCount > 0
+    };
+  }
+
+  return { ollama, comfy };
+}
+
+function activeWork({ runs = [], missions = [], specialists = [], inFlight = [], external = null, now = Date.now() } = {}) {
   const active = [];
   const missionIds = new Set();
   for (const r of runs) {
@@ -53,7 +91,8 @@ function activeWork({ runs = [], missions = [], specialists = [], inFlight = [],
     active.push({ kind: String(w.kind || 'work').slice(0, 40), title: title(w.title, 'Work'), startedAt: time(w.startedAt) });
   }
   const starts = active.map(a => a.startedAt).filter(Boolean).sort();
-  return { busy: active.length > 0, active, since: starts[0] || null };
+  const base = { busy: active.length > 0, active, since: starts[0] || null };
+  return external ? { ...base, external } : base;
 }
 
 // In-memory register for work that has no record while it runs. track() returns the function that ends it.
@@ -70,4 +109,4 @@ function createInFlight() {
   };
 }
 
-module.exports = { activeWork, createInFlight, STALE_MS };
+module.exports = { activeWork, createInFlight, summarizeExternal, STALE_MS };

@@ -10,7 +10,7 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { Storage } = require('../app/storage');
 const { RunLedger } = require('../app/run-ledger');
-const { activeWork, createInFlight, STALE_MS } = require('../app/busy');
+const { activeWork, createInFlight, summarizeExternal, STALE_MS } = require('../app/busy');
 const { spawnAppServer, stopChild, removeTree } = require('./spawn-server.cjs');
 
 function ledger(t) {
@@ -120,4 +120,26 @@ test('GET /api/busy answers idle, then lists a GridCraft request while it is in 
   assert.equal((await request).status, 200);
   const after = await (await fetch(base + '/api/busy')).json();
   assert.equal(after.busy, false);
+});
+
+test('summarizeExternal distinguishes ComfyUI verified queue activity from Ollama resident-but-unknown state', () => {
+  const ext = summarizeExternal({
+    ollamaPs: { models: [{ name: 'mimo-v2.6:9b-q4_K_M' }] },
+    comfyQueue: { queue_running: [['job-1']], queue_pending: [] }
+  });
+  assert.equal(ext.ollama.state, 'loaded_unknown_activity');
+  assert.equal(ext.ollama.verifiedActive, false);
+  assert.deepEqual(ext.ollama.residentModels, ['mimo-v2.6:9b-q4_K_M']);
+  assert.equal(ext.comfy.state, 'running');
+  assert.equal(ext.comfy.verifiedActive, true);
+  assert.equal(ext.comfy.runningCount, 1);
+
+  const down = summarizeExternal({ ollamaError: 'ECONNREFUSED', comfyError: 'timeout' });
+  assert.equal(down.ollama.state, 'unavailable');
+  assert.equal(down.comfy.state, 'unavailable');
+
+  // activeWork attaches external when provided without conflating resident Ollama models into internal busy=true
+  const combined = activeWork({ runs: [], external: ext });
+  assert.equal(combined.busy, false);
+  assert.equal(combined.external.comfy.runningCount, 1);
 });

@@ -9,14 +9,29 @@ const { label: routeLabel } = require('../model-router');
 function withRouteText(m) { const t = m && m.route && typeof m.route === 'object' ? routeLabel(m.route) : ''; return t ? { ...m, routeText: t } : m; }
 
 function createAgents(ctx) {
-  const { APPROVALS_STORE, APP_DIR, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage } = ctx;
+  const { APPROVALS_STORE, APP_DIR, COMFY_URL, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage } = ctx;
   const track = m => (typeof trackModelUsage === 'function' ? trackModelUsage(m) : () => {});
   // What a restart would interrupt now. The host's auto-deploy holds an update while this says busy (docs/DEPLOY.md).
   // The orchestrator is only asked once something has created it: before that nothing of its can be running, and
   // creating it here would settle records from before the restart as a side effect.
-  function busyNow(){return busy.activeWork({runs:['queued','running','streaming'].flatMap(status=>runLedger.list({status,all:true})),missions:specialistOrchestrator?specialistOrchestrator.missions(200):[],specialists:specialistOrchestrator?specialistOrchestrator.runs(200):[],inFlight:inFlight.list()})}
-  function apiBusy(req,res){
-    try{json(res,200,busyNow())}
+  function busyNow(external = null){return busy.activeWork({runs:['queued','running','streaming'].flatMap(status=>runLedger.list({status,all:true})),missions:specialistOrchestrator?specialistOrchestrator.missions(200):[],specialists:specialistOrchestrator?specialistOrchestrator.runs(200):[],inFlight:inFlight.list(),...(external?{external}:{})})}
+  async function apiBusy(req,res,urlObj){
+    try{
+      if(urlObj?.searchParams?.get('external')==='1'){
+        const [psRes,qRes]=await Promise.allSettled([
+          fetchWithTimeout(`${OLLAMA_URL}/api/ps`,{},2000).then(r=>r.ok?r.json():Promise.reject(new Error(`HTTP ${r.status}`))),
+          COMFY_URL?fetchWithTimeout(`${COMFY_URL}/queue`,{},2000).then(r=>r.ok?r.json():Promise.reject(new Error(`HTTP ${r.status}`))):Promise.reject(new Error('not configured'))
+        ]);
+        const external=busy.summarizeExternal({
+          ollamaPs:psRes.status==='fulfilled'?psRes.value:null,
+          ollamaError:psRes.status==='rejected'?String(psRes.reason?.message||psRes.reason):null,
+          comfyQueue:qRes.status==='fulfilled'?qRes.value:null,
+          comfyError:qRes.status==='rejected'?String(qRes.reason?.message||qRes.reason):null
+        });
+        return json(res,200,busyNow(external));
+      }
+      json(res,200,busyNow());
+    }
     catch(e){json(res,500,{error:String(e.message||e)})}
   }
   async function runLocalModel(prompt, system='You are a concise local AI assistant.', timeoutMs=180000, model=MODEL){
