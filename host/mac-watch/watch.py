@@ -10,12 +10,15 @@
 3. Sends the Mac agents' release reports (platform step 3: Pi Hub's release:mac-watch, release:x2d-bridge-mac and,
    since amendment A3, release:print-lab) that their installers, or print-lab's lab pull, queued in release-outbox.json, oldest first, with the mac deploy key from the login Keychain
    (service pi-hub-deploy-key, put there by pi-hub's deploy/deploy-key.sh mac). A report Pi Hub didn't take waits for
-   the next run; one it refuses as invalid (400) is dropped.
+   the next run; one it refuses as invalid (400) is dropped. lab pull adds `--main <json>`, where its checkout stands
+   against GitHub main: checked here and sent as `main`, with `head` (GitHub main) when it is behind. A `--main` that
+   isn't valid is left out and the report goes without it.
 
 Standard library only. Never prints or logs the key.
 """
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -33,6 +36,12 @@ OUTBOX = os.path.join(CHAT_DIR, "release-outbox.json")
 # target -> its mechanism: the installers, and print-lab's lab pull (it runs from its checkout, so a new commit is its deploy)
 RELEASE_TARGETS = {"mac-watch": "mac-install", "x2d-bridge-mac": "mac-install", "print-lab": "lab-pull"}
 OUTBOX_KEEP = 20
+# --main (lab pull): where the checkout stands against GitHub main. Pi Hub takes a report body of up to 4096 bytes.
+MAIN_MAX = 2048  # bytes of --main read at all
+MAIN_STATES = {"current", "behind", "unknown"}
+MAIN_PRS = 20  # PR numbers kept (the newest); the rest are counted in prs_more
+REPORT_MAX = 4096  # Pi Hub's MAX_BODY (hub/releases.py)
+SHA = re.compile(r"[0-9a-f]{7,40}")
 NOTICES = os.path.join(CHAT_DIR, "notice-outbox.json")
 NOTICE_MAX_AGE = 3600  # seconds a notice Pi Hub hasn't taken is still worth sending
 
@@ -97,9 +106,68 @@ def write_outbox(items, path=OUTBOX):
     os.replace(tmp, path)
 
 
-def queue_release(target, commit, dirty, message=""):
-    """An installer's (or lab pull's) report for Pi Hub, added to the outbox (sent by the next run). Returns an error,
-    or None."""
+def _count(value, top=10**6):
+    return type(value) is int and 0 <= value <= top
+
+
+def _text(value, top):
+    return isinstance(value, str) and len(value) <= top
+
+
+def parse_main(raw, commit):
+    """`--main` checked: (the main to report, None) or (None, why it isn't used). Only the known keys are kept, the PR
+    list is capped at MAIN_PRS, and a state its own numbers contradict is refused, so `current` is only ever what the
+    caller said and showed."""
+    if raw is None:
+        return None, "no value"
+    if len(raw.encode("utf-8", "replace")) > MAIN_MAX:
+        return None, f"larger than {MAIN_MAX} bytes"
+    try:
+        m = json.loads(raw)
+    except ValueError:
+        return None, "not JSON"
+    if not isinstance(m, dict):
+        return None, "not an object"
+    state, github_main, live = m.get("state"), m.get("github_main"), m.get("live")
+    if state not in MAIN_STATES:
+        return None, "unknown state"
+    for v in (github_main, live):
+        if v is not None and not (isinstance(v, str) and SHA.fullmatch(v)):
+            return None, "not a commit"
+    if live is not None and not (commit.startswith(live) or live.startswith(commit)):
+        return None, "about another commit"
+    if m.get("reason") is not None and not _text(m["reason"], 64):
+        return None, "bad reason"
+    if m.get("error") is not None and not _text(m["error"], 200):
+        return None, "bad error"
+    at = m.get("fetched_at")
+    if at is not None and (type(at) not in (int, float) or not 0 <= at < 10**11):
+        return None, "bad fetched_at"
+    out = {"state": state, "reason": m.get("reason"), "github_main": github_main, "live": live,
+           "behind": None, "fetched_at": at}
+    if m.get("error") is not None:
+        out["error"] = m["error"]
+    b = m.get("behind")
+    if b is not None:
+        if not isinstance(b, dict) or not _count(b.get("commits")) or not _count(b.get("prs_more")):
+            return None, "bad behind"
+        prs = b.get("prs")
+        if not isinstance(prs, list) or len(prs) > 10**4 or not all(_count(n, 10**9) for n in prs):
+            return None, "bad PR list"
+        out["behind"] = {"commits": b["commits"], "prs": prs[-MAIN_PRS:],
+                         "prs_more": b["prs_more"] + max(0, len(prs) - MAIN_PRS)}
+    commits = (out["behind"] or {}).get("commits")
+    if state == "behind" and not (github_main and live and commits):
+        return None, "behind with nothing to be behind"
+    if state == "current" and not (github_main and live and commits in (None, 0)):
+        return None, "current without the numbers for it"
+    return out, None
+
+
+def queue_release(target, commit, dirty, message="", main=None):
+    """An installer's (or lab pull's) report for Pi Hub, added to the outbox (sent by the next run). `main` is a
+    checked --main (parse_main): it goes in the report, and when the checkout is behind, GitHub main is its `head`.
+    Returns an error, or None."""
     if target not in RELEASE_TARGETS:
         return f"not a Mac agent: {target}"
     commit = (commit or "").lower()
@@ -109,6 +177,14 @@ def queue_release(target, commit, dirty, message=""):
               "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "dirty": dirty,
               "message": (message or (("running" if target == "print-lab" else "installed from") + " uncommitted changes"
                          if dirty else ""))[:200]}
+    if main is not None:
+        with_main = {**report, "main": main, **({"head": main["github_main"]} if main["state"] == "behind" else {})}
+        size = len(json.dumps({k: v for k, v in with_main.items() if k != "target"}).encode())
+        if size < REPORT_MAX:
+            report = with_main
+        else:
+            print(f"mac-watch: --main not used (report would be {size} bytes); release report queued without it",
+                  file=sys.stderr)
     items = load_json(OUTBOX, [])
     write_outbox((items if isinstance(items, list) else []) + [report])
     return None
@@ -200,10 +276,16 @@ def flush_notices(hub, now=None):
 def main():
     if sys.argv[1:2] == ["--queue-release"]:
         target, commit, dirty = (sys.argv[2:5] + ["", "", ""])[:3]
-        error = queue_release(target, commit, dirty == "1")
+        rest, main, why = sys.argv[5:], None, None
+        if "--main" in rest:  # anything else after the three is ignored, as before
+            i = rest.index("--main")
+            main, why = parse_main(rest[i + 1] if i + 1 < len(rest) else None, (commit or "").lower())
+        error = queue_release(target, commit, dirty == "1", main=main)
         if error:
             print(f"mac-watch: {error}; no release report", file=sys.stderr)
             return 1
+        if why:
+            print(f"mac-watch: --main not used ({why}); release report queued without it", file=sys.stderr)
         return 0
     config = load_json(os.path.join(CHAT_DIR, "config.json"), {})
     url = os.environ.get("LOCALAI_URL") or config.get("url") or "https://10.0.0.81"

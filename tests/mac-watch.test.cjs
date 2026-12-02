@@ -246,3 +246,102 @@ test('install.sh queues its report before the first run', () => {
   assert.match(src, /--queue-release mac-watch/);
   assert.ok(src.indexOf('--queue-release') < src.indexOf('launchctl bootstrap'));
 });
+
+// --main (print-lab's lab pull): where the running checkout stands against GitHub main, after the three positionals.
+const C = 'c'.repeat(40);
+const mainOf = (over = {}) => JSON.stringify({ state: 'behind', reason: null, github_main: C, live: A,
+  behind: { commits: 3, prs: [101, 102], prs_more: 0 }, fetched_at: 1764600000, ...over });
+const queueMain = (dir, ...extra) => runWith(dir, 'http://127.0.0.1:9', ['--queue-release', 'print-lab', A, '0', ...extra]);
+
+test('--main behind: the report carries main, and head is GitHub main', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  const out = await queueMain(dir, '--main', mainOf());
+  assert.equal(out.status, 0, out.stderr);
+  const [r] = outboxOf(dir);
+  assert.equal(r.head, C);
+  assert.deepEqual(r.main, JSON.parse(mainOf()));
+  assert.equal(r.commit, A);
+});
+
+test('--main current: the report carries main and no head', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  assert.equal((await queueMain(dir, '--main', mainOf({ state: 'current', github_main: A, behind: { commits: 0, prs: [], prs_more: 0 } }))).status, 0);
+  const [r] = outboxOf(dir);
+  assert.equal(r.main.state, 'current');
+  assert.ok(!('head' in r));
+});
+
+test('--main unknown keeps its reason and error, with no head', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  const unknown = { state: 'unknown', reason: 'fetch_failed', github_main: C, error: 'could not resolve host', fetched_at: 1764600000.5 };
+  assert.equal((await queueMain(dir, '--main', mainOf(unknown))).status, 0);
+  const [r] = outboxOf(dir);
+  assert.deepEqual([r.main.state, r.main.reason, r.main.error, r.main.github_main], ['unknown', 'fetch_failed', 'could not resolve host', C]);
+  assert.ok(!('head' in r));
+});
+
+test('malformed or invalid --main queues the report without main, logs why, and never says current', { skip: !python, timeout: 60000 }, async () => {
+  const bad = [
+    '{not json',
+    '[]',
+    mainOf({ state: 'ahead' }),
+    mainOf({ github_main: 'ZZZZZZZ' }),
+    mainOf({ github_main: null }),                                       // behind with no GitHub main to name
+    mainOf({ live: B }),                                                 // about another commit
+    mainOf({ behind: { commits: 3, prs: ['101'], prs_more: 0 } }),
+    mainOf({ behind: { commits: 3, prs: [true], prs_more: 0 } }),
+    mainOf({ behind: { commits: 0, prs: [], prs_more: 0 } }),            // behind by nothing
+    mainOf({ state: 'current', github_main: A, behind: { commits: 2, prs: [], prs_more: 0 } }),
+    mainOf({ fetched_at: 'yesterday' }),
+  ];
+  for (const raw of bad) {
+    const dir = home();
+    const out = await queueMain(dir, '--main', raw);
+    assert.equal(out.status, 0, `${raw}: ${out.stderr}`);
+    assert.match(out.stderr, /--main not used \(.+\); release report queued without it/, raw);
+    const [r] = outboxOf(dir);
+    assert.equal(r.commit, A, raw);
+    assert.ok(!('main' in r) && !('head' in r), raw);
+  }
+  const dir = home();
+  const out = await queueMain(dir, '--main');
+  assert.equal(out.status, 0);
+  assert.match(out.stderr, /--main not used \(no value\)/);
+  assert.ok(!('main' in outboxOf(dir)[0]));
+});
+
+test('an oversized --main is dropped unread; a long PR list is capped at 20', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  const huge = mainOf({ error: 'x'.repeat(3000) });
+  const out = await queueMain(dir, '--main', huge);
+  assert.equal(out.status, 0);
+  assert.match(out.stderr, /--main not used \(larger than 2048 bytes\)/);
+  assert.ok(!('main' in outboxOf(dir)[0]));
+  const many = Array.from({ length: 30 }, (_, i) => i + 1);
+  const capped = home();
+  assert.equal((await queueMain(capped, '--main', mainOf({ behind: { commits: 30, prs: many, prs_more: 5 } }))).status, 0);
+  const [r] = outboxOf(capped);
+  assert.deepEqual(r.main.behind, { commits: 30, prs: many.slice(-20), prs_more: 15 });
+  assert.ok(Buffer.byteLength(JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'target')))) < 4096);
+});
+
+test('without --main the report is exactly as before', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  assert.equal((await queueMain(dir)).status, 0);
+  const [r] = outboxOf(dir);
+  assert.deepEqual(Object.keys(r).sort(), ['at', 'commit', 'dirty', 'mechanism', 'message', 'result', 'target']);
+  const extra = home();  // an unknown extra argument is ignored, as it always was
+  assert.equal((await queueMain(extra, '--later-flag', 'x')).status, 0);
+  assert.deepEqual(Object.keys(outboxOf(extra)[0]).sort(), Object.keys(r).sort());
+});
+
+test('a queued main and head reach Pi Hub in the release report body', { skip: !python, timeout: 30000 }, async (t) => {
+  const dir = home(); keychain(dir);
+  const hub = await hubServer(t, [201]);
+  await runWith(dir, hub.url, ['--queue-release', 'print-lab', A, '0', '--main', mainOf()]);
+  await runWith(dir, hub.url);
+  assert.equal(hub.got.length, 1);
+  assert.equal(hub.got[0].body.head, C);
+  assert.equal(hub.got[0].body.main.state, 'behind');
+  assert.ok(!('target' in hub.got[0].body));
+});
