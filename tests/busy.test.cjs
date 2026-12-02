@@ -142,4 +142,36 @@ test('summarizeExternal distinguishes ComfyUI verified queue activity from Ollam
   const combined = activeWork({ runs: [], external: ext });
   assert.equal(combined.busy, false);
   assert.equal(combined.external.comfy.runningCount, 1);
+  assert.equal(combined.external.overallState, 'confirmed_external_activity');
+
+  const internal = summarizeExternal({
+    ollamaPs: { models: [{ name: 'qwen3.5:4b-q4_K_M' }] },
+    comfyQueue: { queue_running: [], queue_pending: [] },
+    internalActiveModels: ['qwen3.5:4b-q4_K_M'],
+    internalImageActive: false
+  });
+  assert.equal(internal.overallState, 'confirmed_internal_activity');
+  assert.equal(internal.ollama.state, 'internal_active');
+  assert.equal(internal.ollama.verifiedActive, true);
+  assert.deepEqual(internal.ollama.unknownOwnershipModels, []);
+
+  const residentUnknown = summarizeExternal({
+    ollamaPs: { models: [{ name: 'mimo-v2.6:9b-q4_K_M' }] },
+    comfyQueue: { queue_running: [], queue_pending: [] },
+    internalActiveModels: [],
+    localLoadedModels: [],
+    internalImageActive: false
+  });
+  assert.equal(residentUnknown.overallState, 'resident_activity_unknown');
+  assert.equal(residentUnknown.ollama.state, 'loaded_unknown_activity');
+  assert.deepEqual(residentUnknown.ollama.unknownOwnershipModels, ['mimo-v2.6:9b-q4_K_M']);
+
+  const idle = summarizeExternal({
+    ollamaPs: { models: [] },
+    comfyQueue: { queue_running: [], queue_pending: [] },
+    internalImageActive: false
+  });
+  assert.equal(idle.overallState, 'confirmed_idle');
+  assert.equal(idle.ollama.state, 'unloaded');
+  assert.equal(idle.comfy.state, 'idle');
 });

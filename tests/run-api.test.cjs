@@ -14,14 +14,25 @@ async function startServer(t, extraEnv = {}, seed = null, tags = ['test-model'])
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-runs-'));
   if (seed) { const { Storage } = require('../app/storage'); const storage = new Storage({ dataDir }); seed(storage); storage.close?.(); }
   const ollamaCalls = []; // every /api/chat and /api/generate body Ollama received, in order
+  const resident = new Set();
   const mock = http.createServer((req, res) => {
     let raw = '';
     req.on('data', c => raw += c);
     req.on('end', () => {
-      if (req.url === '/api/chat' || req.url === '/api/generate') { try { ollamaCalls.push({ url: req.url, body: JSON.parse(raw) }); } catch {} }
+      if (req.url === '/api/chat' || req.url === '/api/generate') {
+        try {
+          const parsed = JSON.parse(raw);
+          ollamaCalls.push({ url: req.url, body: parsed });
+          if (req.url === '/api/chat' && parsed?.model) resident.add(parsed.model);
+          if (req.url === '/api/generate' && parsed?.model) {
+            if (parsed.keep_alive === 0) resident.delete(parsed.model);
+            else resident.add(parsed.model);
+          }
+        } catch {}
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (req.url === '/api/tags') return res.end(JSON.stringify({ models: tags.map(name => ({ name })) }));
-      if (req.url === '/api/ps') return res.end(JSON.stringify({ models: [] }));
+      if (req.url === '/api/ps') return res.end(JSON.stringify({ models: [...resident].map(name => ({ name, model: name })) }));
       res.end(JSON.stringify({ message: { content: 'Run API result' } }));
     });
   });

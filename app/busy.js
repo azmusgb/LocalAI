@@ -35,21 +35,54 @@ function fresh(record, now) {
 // Summarizes observable external GPU/inference surfaces without claiming request-level certainty where APIs do not provide it:
 // - Ollama /api/ps reports resident models only (cannot distinguish loaded-idle from active external inference).
 // - ComfyUI /queue explicitly reports running and pending jobs.
-function summarizeExternal({ ollamaPs = null, ollamaError = null, comfyQueue = null, comfyError = null } = {}) {
+function summarizeExternal({
+  ollamaPs = null,
+  ollamaError = null,
+  comfyQueue = null,
+  comfyError = null,
+  internalActiveModels = [],
+  localLoadedModels = [],
+  internalImageActive = null
+} = {}) {
+  const internalActiveSet = new Set((Array.isArray(internalActiveModels) ? internalActiveModels : []).map(m => String(m || '').trim()).filter(Boolean));
+  const localLoadedSet = new Set((Array.isArray(localLoadedModels) ? localLoadedModels : []).map(m => String(m || '').trim()).filter(Boolean));
+
   let ollama;
   if (ollamaError || !ollamaPs) {
-    ollama = { state: 'unavailable', residentModels: [], verifiedActive: false, note: 'Ollama /api/ps unavailable' };
-  } else {
-    const models = (Array.isArray(ollamaPs.models) ? ollamaPs.models : [])
-      .map(m => String(m?.name || m?.model || '').trim())
-      .filter(Boolean);
     ollama = {
-      state: models.length ? 'loaded_unknown_activity' : 'unloaded',
-      residentModels: [...new Set(models)],
+      state: 'unavailable',
+      residentModels: [],
+      internalActiveModels: [...internalActiveSet],
+      unknownOwnershipModels: [],
       verifiedActive: false,
-      note: models.length
-        ? 'Ollama /api/ps shows resident models; active external inference cannot be inferred from /api/ps alone'
-        : 'No resident Ollama models'
+      note: 'Ollama /api/ps unavailable'
+    };
+  } else {
+    const residentModels = [...new Set(
+      (Array.isArray(ollamaPs.models) ? ollamaPs.models : [])
+        .map(m => String(m?.name || m?.model || '').trim())
+        .filter(Boolean)
+    )];
+    const activeOnResident = residentModels.filter(m => internalActiveSet.has(m));
+    const unknownOwnershipModels = residentModels.filter(m => !internalActiveSet.has(m) && !localLoadedSet.has(m));
+    let state = 'unloaded';
+    let note = 'No resident Ollama models';
+    if (residentModels.length > 0) {
+      if (activeOnResident.length > 0) {
+        state = 'internal_active';
+        note = `Confirmed internal Ollama inference on ${activeOnResident.join(', ')}`;
+      } else {
+        state = 'loaded_unknown_activity';
+        note = 'Ollama /api/ps shows resident models; active external inference cannot be inferred from /api/ps alone';
+      }
+    }
+    ollama = {
+      state,
+      residentModels,
+      internalActiveModels: [...internalActiveSet],
+      unknownOwnershipModels,
+      verifiedActive: activeOnResident.length > 0,
+      note
     };
   }
 
@@ -59,15 +92,31 @@ function summarizeExternal({ ollamaPs = null, ollamaError = null, comfyQueue = n
   } else {
     const runningCount = Array.isArray(comfyQueue.queue_running) ? comfyQueue.queue_running.length : 0;
     const pendingCount = Array.isArray(comfyQueue.queue_pending) ? comfyQueue.queue_pending.length : 0;
+    const active = (runningCount + pendingCount) > 0;
+    const state = !active
+      ? 'idle'
+      : internalImageActive === true
+        ? 'internal_running'
+        : internalImageActive === false
+          ? 'external_running'
+          : 'running';
     comfy = {
-      state: (runningCount + pendingCount) > 0 ? 'running' : 'idle',
+      state,
       runningCount,
       pendingCount,
       verifiedActive: runningCount > 0
     };
   }
 
-  return { ollama, comfy };
+  let overallState;
+  if (internalActiveSet.size > 0 || internalImageActive === true) overallState = 'confirmed_internal_activity';
+  else if (comfy.state === 'external_running' || (internalImageActive === null && comfy.verifiedActive)) overallState = 'confirmed_external_activity';
+  else if (ollama.state === 'unavailable' && comfy.state === 'unavailable') overallState = 'telemetry_unavailable';
+  else if (ollama.residentModels.length > 0) overallState = 'resident_activity_unknown';
+  else if (ollama.state === 'unloaded' && comfy.state === 'idle') overallState = 'confirmed_idle';
+  else overallState = 'telemetry_unavailable';
+
+  return { overallState, ollama, comfy };
 }
 
 function activeWork({ runs = [], missions = [], specialists = [], inFlight = [], external = null, now = Date.now() } = {}) {

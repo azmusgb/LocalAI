@@ -9,8 +9,9 @@ const { label: routeLabel } = require('../model-router');
 function withRouteText(m) { const t = m && m.route && typeof m.route === 'object' ? routeLabel(m.route) : ''; return t ? { ...m, routeText: t } : m; }
 
 function createAgents(ctx) {
-  const { APPROVALS_STORE, APP_DIR, COMFY_URL, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage } = ctx;
-  const track = m => (typeof trackModelUsage === 'function' ? trackModelUsage(m) : () => {});
+  const { APPROVALS_STORE, APP_DIR, COMFY_URL, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage, modelUsageTracker, internalImageActive } = ctx;
+  const track = m => (typeof trackModelUsage === 'function' ? trackModelUsage(m) : typeof modelUsageTracker?.track === 'function' ? modelUsageTracker.track(m) : () => {});
+  const waitGpu = opts => (typeof modelUsageTracker?.waitIfGpuReserved === 'function' ? modelUsageTracker.waitIfGpuReserved(opts) : Promise.resolve());
   // What a restart would interrupt now. The host's auto-deploy holds an update while this says busy (docs/DEPLOY.md).
   // The orchestrator is only asked once something has created it: before that nothing of its can be running, and
   // creating it here would settle records from before the restart as a side effect.
@@ -26,7 +27,10 @@ function createAgents(ctx) {
           ollamaPs:psRes.status==='fulfilled'?psRes.value:null,
           ollamaError:psRes.status==='rejected'?String(psRes.reason?.message||psRes.reason):null,
           comfyQueue:qRes.status==='fulfilled'?qRes.value:null,
-          comfyError:qRes.status==='rejected'?String(qRes.reason?.message||qRes.reason):null
+          comfyError:qRes.status==='rejected'?String(qRes.reason?.message||qRes.reason):null,
+          internalActiveModels:typeof modelUsageTracker?.activeModels==='function'?modelUsageTracker.activeModels():[],
+          localLoadedModels:typeof modelUsageTracker?.localLoadedModels==='function'?modelUsageTracker.localLoadedModels():[],
+          internalImageActive:typeof internalImageActive==='function'?internalImageActive():null
         });
         return json(res,200,busyNow(external));
       }
@@ -36,6 +40,7 @@ function createAgents(ctx) {
   }
   async function runLocalModel(prompt, system='You are a concise local AI assistant.', timeoutMs=180000, model=MODEL){
     const selectedModel=String(model||MODEL).trim()||MODEL;
+    await waitGpu({timeoutMs});
     const release=track(selectedModel);
     try{
       const r=await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:selectedModel,messages:fitMessages([{role:'system',content:system},{role:'user',content:String(prompt).slice(0,50000)}]),stream:false,keep_alive:TEXT_KEEP_ALIVE,options:{num_ctx:TEXT_NUM_CTX}})},timeoutMs);
@@ -43,6 +48,7 @@ function createAgents(ctx) {
     }finally{release()}
   }
   async function runEngineeringPlannerModel(prompt, system, timeoutMs=ENGINEERING_MODEL_TIMEOUT_MS){
+    await waitGpu({timeoutMs});
     const started=Date.now();
     const releaseUsage=track(MODEL);
     let watchdogAborted=false;
@@ -203,7 +209,7 @@ function createAgents(ctx) {
     projectRoot:APP_DIR,
     // Mission turns use a context sized to fit the GPU (text-context.js MISSION_NUM_CTX), one model turn at a time, and
     // an opening-evidence budget that keeps the first prompt to about a minute of reading.
-    runAgentTurn:async args=>{const rel=track(args?.model||MODEL);try{return await rawTurn(args)}finally{rel()}},
+    runAgentTurn:async args=>{await waitGpu({signal:args?.signal,timeoutMs:MISSION_TIMEOUT_MS});const rel=track(args?.model||MODEL);try{return await rawTurn(args)}finally{rel()}},
     agentLimits:{maxContextChars:Math.floor((MISSION_NUM_CTX-MISSION_ANSWER_RESERVE)*3.5)},
     numCtx:MISSION_NUM_CTX,evidenceTokens:MISSION_EVIDENCE_TOKENS,modelConcurrency:MISSION_MODEL_CONCURRENCY,modelQueue:missionModelQueue,
     groundedTimeoutMs:MISSION_TIMEOUT_MS,coordinatorTimeoutMs:MISSION_TIMEOUT_MS

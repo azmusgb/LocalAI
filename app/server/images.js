@@ -133,7 +133,10 @@ function createImages(ctx) {
     return { promptId: q.prompt_id, images };
   }
   // Fire-and-forget: loads the chat model into the GPU. Failures are ignored.
-  function warmText() { warmTextModel({ url: OLLAMA_URL, model: MODEL }); }
+  function warmText() {
+    modelUsageTracker?.recordLocalLoad?.(MODEL);
+    warmTextModel({ url: OLLAMA_URL, model: MODEL });
+  }
   // ComfyUI has a global interrupt endpoint and this appliance has one 6 GB GPU. Serialize graph execution so a
   // timeout interrupt cannot kill a different Local AI image request and large image models never execute concurrently.
   let comfyGraphTail = Promise.resolve();
@@ -152,6 +155,7 @@ function createImages(ctx) {
   async function apiGenerateImage(req, res) {
     let execution = null;
     let tookGpu = false;
+    let releaseGpuReservation = () => {};
     try {
       const body = await readBody(req, 30 * 1024 * 1024);
       const original = String(body.prompt || '').trim();
@@ -200,27 +204,49 @@ function createImages(ctx) {
         retryRequest: { path: '/api/images/generate', body: { prompt: original, engine: engine.id, checkpoint: engine.id === 'custom' ? checkpoint : undefined, negativePrompt: body.negativePrompt, aspect: body.aspect, width, height, steps, cfg, style, count, upscale: !!upscaler, enhance, preview: preview || undefined, previewOf: fromPreview?.id, seed: fromPreview ? seed : undefined, threadId: cleanRunId(body.threadId) || undefined } }
       });
       runLedger.start(execution.id, editing ? 'Image edit started' : 'Image generation started');
-      // Verify GPU ownership before starting ComfyUI: never unload a model serving active internal inference,
-      // and query Ollama /api/ps to unload actual resident models (not just the configured default MODEL).
-      const activeModels = typeof modelUsageTracker?.activeModels === 'function' ? modelUsageTracker.activeModels() : [];
-      if (activeModels.length > 0) {
-        const err = new Error(`GPU is busy with active local inference (${activeModels.join(', ')}). Wait for it to finish or cancel it before generating images.`);
-        err.status = 503;
-        err.code = 'GPU_BUSY';
-        throw err;
+      // Atomically reserve the GPU before async external/unload checks so no concurrent chat/mission can slip in
+      // between the active-usage check and the ComfyUI handoff (closing the check-then-act race).
+      if (typeof modelUsageTracker?.tryReserveGpu === 'function') {
+        const reservation = modelUsageTracker.tryReserveGpu();
+        if (!reservation.ok) {
+          const err = new Error(`GPU is busy with active local inference (${reservation.activeModels.join(', ')}). Wait for it to finish or cancel it before generating images.`);
+          err.status = 503;
+          err.code = 'GPU_BUSY';
+          throw err;
+        }
+        releaseGpuReservation = reservation.release;
+      } else {
+        const activeModels = typeof modelUsageTracker?.activeModels === 'function' ? modelUsageTracker.activeModels() : [];
+        if (activeModels.length > 0) {
+          const err = new Error(`GPU is busy with active local inference (${activeModels.join(', ')}). Wait for it to finish or cancel it before generating images.`);
+          err.status = 503;
+          err.code = 'GPU_BUSY';
+          throw err;
+        }
       }
       if (typeof checkExternalGpuBusy === 'function') {
         const ext = await checkExternalGpuBusy();
         if (ext?.busy) {
           const err = new Error(ext.reason || 'GPU is busy with an external workload. Retry after it finishes.');
           err.status = 503;
-          err.code = 'GPU_BUSY';
+          err.code = ext.code || 'GPU_BUSY';
           throw err;
         }
       }
       imageJobsActive++; tookGpu = true;
       if (typeof unloadResidentModels === 'function') {
-        const handoff = await unloadResidentModels({ fetch: fetchWithTimeout, url: OLLAMA_URL, keepModels: activeModels });
+        const handoff = await unloadResidentModels({
+          fetch: fetchWithTimeout,
+          url: OLLAMA_URL,
+          shouldKeep: name => modelUsageTracker?.isActive?.(name) === true,
+          onUnloaded: name => modelUsageTracker?.forgetLocalLoad?.(name)
+        });
+        if (handoff.skipped?.length > 0) {
+          const err = new Error(`GPU became busy with active local inference (${handoff.skipped.join(', ')}) during handoff; deferring image generation.`);
+          err.status = 503;
+          err.code = 'GPU_BUSY';
+          throw err;
+        }
         if (!handoff.ok && handoff.failed?.length > 0) {
           const err = new Error(`Could not release resident GPU model(s) before image generation: ${handoff.failed.map(f => `${f.model} (${f.error})`).join(', ')}`);
           err.status = 503;
@@ -298,7 +324,8 @@ function createImages(ctx) {
       json(res, e.statusCode || 500, { error: String(e.message || e), ...(e.code ? { code: e.code } : {}), ...run });
     }
     finally {
-      if (tookGpu && --imageJobsActive === 0 && !(modelUsageTracker?.activeCount?.() > 0)) warmText();
+      try { releaseGpuReservation(); } catch {}
+      if (tookGpu && --imageJobsActive === 0 && !(modelUsageTracker?.activeCount?.() > 0) && !(modelUsageTracker?.isGpuReserved?.())) warmText();
     }
   }
   async function apiImageView(req, res, urlObj) {
@@ -321,7 +348,7 @@ function createImages(ctx) {
       json(res, 502, { error: String(e.message || e) });
     }
   }
-  return { apiCheckpoints, apiGenerateImage, apiImageModels, apiImageView, getImageModelLists, warmText };
+  return { apiCheckpoints, apiGenerateImage, apiImageModels, apiImageView, getImageModelLists, isImageActive: () => imageJobsActive > 0, warmText };
 }
 
 module.exports = { createImages };

@@ -94,15 +94,25 @@ function unloadTextModel({ fetch: fetchFn = fetch, url, model, waitMs = UNLOAD_W
   return post(fetchFn, url, { model, keep_alive: 0 }, waitMs);
 }
 
-// Tracks internally active Ollama requests by model name so GPU handoff (e.g., ComfyUI) never unloads a model
-// currently serving an active chat, mission, or planner turn.
+// Tracks internally active Ollama requests and local model residency so GPU handoff (e.g., ComfyUI) never unloads
+// a model serving an active request and closes the check-then-act race between unload safety check and ComfyUI start.
 function createModelUsageTracker() {
   const counts = new Map();
+  const localLoaded = new Set();
   let total = 0;
+  let gpuReserved = 0;
+  const gpuWaiters = [];
+
+  const notifyGpuWaiters = () => {
+    if (gpuReserved > 0) return;
+    while (gpuWaiters.length) gpuWaiters.shift()();
+  };
+
   return {
     track(model) {
       const name = String(model || '').trim() || 'default';
       counts.set(name, (counts.get(name) || 0) + 1);
+      localLoaded.add(name);
       total++;
       let released = false;
       return () => {
@@ -114,15 +124,71 @@ function createModelUsageTracker() {
         else counts.set(name, next);
       };
     },
+    recordLocalLoad(model) {
+      const name = String(model || '').trim();
+      if (name) localLoaded.add(name);
+    },
+    forgetLocalLoad(model) {
+      const name = String(model || '').trim();
+      if (name) localLoaded.delete(name);
+    },
+    hasLocalLoaded(model) {
+      const name = String(model || '').trim();
+      return !!name && localLoaded.has(name);
+    },
+    localLoadedModels() { return [...localLoaded]; },
     activeModels() { return [...counts.keys()]; },
     activeCount() { return total; },
-    isActive(model) { return (counts.get(String(model || '').trim()) || 0) > 0; }
+    isActive(model) { return (counts.get(String(model || '').trim()) || 0) > 0; },
+    isGpuReserved() { return gpuReserved > 0; },
+    tryReserveGpu() {
+      if (total > 0) {
+        return { ok: false, activeModels: [...counts.keys()], gpuReserved: gpuReserved > 0 };
+      }
+      gpuReserved++;
+      let released = false;
+      return {
+        ok: true,
+        release: () => {
+          if (released) return;
+          released = true;
+          gpuReserved = Math.max(0, gpuReserved - 1);
+          notifyGpuWaiters();
+        }
+      };
+    },
+    waitIfGpuReserved({ signal, timeoutMs = 0 } = {}) {
+      if (gpuReserved <= 0) return Promise.resolve();
+      signal?.throwIfAborted?.();
+      return new Promise((resolve, reject) => {
+        let timer = null;
+        let done = false;
+        const finish = (err) => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          signal?.removeEventListener?.('abort', onAbort);
+          const idx = gpuWaiters.indexOf(onRelease);
+          if (idx >= 0) gpuWaiters.splice(idx, 1);
+          if (err) reject(err);
+          else resolve();
+        };
+        const onRelease = () => { if (gpuReserved <= 0) finish(); else gpuWaiters.push(onRelease); };
+        const onAbort = () => finish(signal.reason || Object.assign(new Error('Aborted waiting for GPU'), { code: 'ABORT_ERR' }));
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => finish(Object.assign(new Error('Timed out waiting for GPU image job'), { code: 'MODEL_TIMEOUT' })), timeoutMs);
+          timer.unref?.();
+        }
+        gpuWaiters.push(onRelease);
+      });
+    }
   };
 }
 
 // Queries Ollama /api/ps to discover actual resident models (never assuming only the default model is loaded)
-// and unloads only models not listed in keepModels. Returns structured handoff telemetry.
-async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = [], waitMs = UNLOAD_WAIT_MS } = {}) {
+// and unloads only models not listed in keepModels or protected by shouldKeep. Returns structured handoff telemetry.
+async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = [], shouldKeep = null, onUnloaded = null, waitMs = UNLOAD_WAIT_MS } = {}) {
   const root = String(url || '').replace(/\/$/, '');
   const keep = new Set((Array.isArray(keepModels) ? keepModels : []).map(m => String(m || '').trim()).filter(Boolean));
   const out = { ok: true, resident: [], unloaded: [], skipped: [], failed: [], psError: null };
@@ -145,7 +211,7 @@ async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = 
   out.resident = [...new Set(models)];
 
   for (const name of out.resident) {
-    if (keep.has(name)) {
+    if (keep.has(name) || (typeof shouldKeep === 'function' && shouldKeep(name))) {
       out.skipped.push(name);
       continue;
     }
@@ -153,6 +219,7 @@ async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = 
       const r = await post(fetchFn, root, { model: name, keep_alive: 0 }, waitMs);
       if (!r || !r.ok) throw new Error(`HTTP ${r?.status || 'timeout'}`);
       out.unloaded.push(name);
+      if (typeof onUnloaded === 'function') onUnloaded(name);
     } catch (e) {
       out.ok = false;
       out.failed.push({ model: name, error: String(e?.message || e) });

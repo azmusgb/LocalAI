@@ -18,7 +18,7 @@ const HUB_CONTEXT = /\n---\nContext \(page facts from a link/;
 // The home hub's prompt (Pi Hub's House questions), as app/run-cards.js readableTitle knows it.
 const HUB_PROMPT = /^you are the voice of a family's home hub\b/i;
 function createChat(ctx) {
-  const { ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, CHAT_TOTAL_TIMEOUT_MS, MODEL, OLLAMA_URL, REASONING_HEARTBEAT_MS, THINKING_SETTINGS, coordinator, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, aboutApplianceBlock, accessAddresses, activeRunControllers, capabilityPrompt, createChatExecution, factSuggestions, fitMessages, getCapabilitiesSnapshot, isAboutLocalAi, json, keepLongAnswer, modelFetch, modelFetchWithTimeout, projectNotes, projectStore, readBody, recordActivity, recordTurnArtifact, runLedger, sanitizeMessages, searxSearch, selfChange, storageError, trackModelUsage, voiceFacts, voiceTimeZone, piHub } = ctx;
+  const { ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, CHAT_TOTAL_TIMEOUT_MS, MODEL, OLLAMA_URL, REASONING_HEARTBEAT_MS, THINKING_SETTINGS, coordinator, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, aboutApplianceBlock, accessAddresses, activeRunControllers, capabilityPrompt, createChatExecution, factSuggestions, fitMessages, getCapabilitiesSnapshot, isAboutLocalAi, json, keepLongAnswer, modelFetch, modelFetchWithTimeout, projectNotes, projectStore, readBody, recordActivity, recordTurnArtifact, runLedger, sanitizeMessages, searxSearch, selfChange, storageError, trackModelUsage, waitForGpu, voiceFacts, voiceTimeZone, piHub } = ctx;
   const chatReaders = piHub ? createChatReaders({ piHub }) : [];
   const totalLimitMs = Number.isFinite(Number(CHAT_TOTAL_TIMEOUT_MS)) && Number(CHAT_TOTAL_TIMEOUT_MS) > 0
     ? Number(CHAT_TOTAL_TIMEOUT_MS)
@@ -280,6 +280,7 @@ function createChat(ctx) {
       if (cloud) ({ content, used } = cloud);
       else {
         if (signal?.aborted) throw cancelError(signal);
+        if (typeof waitForGpu === 'function') await waitForGpu({ signal, timeoutMs: CHAT_MODEL_TIMEOUT_MS });
         const think = resolveThinkOption(body, prep.model);
         const releaseUsage = typeof trackModelUsage === 'function' ? trackModelUsage(prep.model) : () => {};
         let raw, r;
@@ -435,6 +436,7 @@ function createChat(ctx) {
         send('token', { text: full });
       } else {
         armIdle();
+        if (typeof waitForGpu === 'function') await waitForGpu({ signal: controller.signal, timeoutMs: totalLimitMs });
         const think = resolveThinkOption(body, prep.model);
         releaseUsage = typeof trackModelUsage === 'function' ? trackModelUsage(prep.model) : () => {};
         // modelFetch: no 300 s limit on Ollama's first byte while it reads a long prompt behind other work.

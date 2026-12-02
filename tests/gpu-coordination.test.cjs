@@ -161,3 +161,110 @@ test('ComfyUI rejects with 503 GPU_BUSY when external GPU workload is verified b
   assert.match(res.body.error, /External Mac benchmark/);
   assert.equal(h.ollamaUnloads.length, 0);
 });
+
+test('ComfyUI GPU reservation closes check-then-act race and defers concurrent inference until handoff completes', async t => {
+  const tracker = createModelUsageTracker();
+  let releaseExternalCheck;
+  const gate = new Promise(resolve => { releaseExternalCheck = resolve; });
+  const h = makeImagesHarness(t, {
+    psModels: ['qwen3.5:4b-q4_K_M'],
+    tracker,
+    externalBusy: async () => {
+      await gate;
+      return { busy: false };
+    }
+  });
+
+  const imgRes = mockRes();
+  const imgPromise = h.images.apiGenerateImage({ body: { prompt: 'A bridge', checkpoint: 'sdxl.safetensors', enhance: false } }, imgRes);
+  // Wait a tick so apiGenerateImage has acquired reservation and is awaiting checkExternalGpuBusy
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(tracker.isGpuReserved(), true);
+
+  let waiterResolved = false;
+  const waiter = tracker.waitIfGpuReserved({ timeoutMs: 2000 }).then(() => { waiterResolved = true; });
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(waiterResolved, false, 'concurrent Ollama work must wait while ComfyUI holds GPU reservation');
+
+  releaseExternalCheck();
+  await imgPromise;
+  await waiter;
+  assert.equal(imgRes.statusCode, 200);
+  assert.equal(waiterResolved, true);
+  assert.equal(tracker.isGpuReserved(), false);
+});
+
+test('ComfyUI defers safely when external ownership is uncertain (GPU_OWNERSHIP_UNCERTAIN)', async t => {
+  const tracker = createModelUsageTracker();
+  const h = makeImagesHarness(t, {
+    psModels: ['qwen3.5:4b-cc32k'],
+    tracker,
+    externalBusy: async () => ({ busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'Ollama has resident model(s) (qwen3.5:4b-cc32k) whose external ownership is uncertain' })
+  });
+  const res = mockRes();
+  await h.images.apiGenerateImage({ body: { prompt: 'A forest', checkpoint: 'sdxl.safetensors', enhance: false } }, res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, 'GPU_OWNERSHIP_UNCERTAIN');
+  assert.equal(h.ollamaUnloads.length, 0);
+  assert.equal(h.getComfyCalls(), 0);
+});
+
+test('unloadResidentModels respects live shouldKeep predicate to prevent unloading a newly active model', async () => {
+  const seen = [];
+  let becameActive = false;
+  const fakeFetch = async (url, opts = {}) => {
+    if (url.endsWith('/api/ps')) {
+      becameActive = true;
+      return { ok: true, status: 200, json: async () => ({ models: [{ name: 'qwen3.5:4b-q4_K_M' }] }) };
+    }
+    seen.push(JSON.parse(opts.body));
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const out = await unloadResidentModels({ fetch: fakeFetch, url: 'http://ollama.test', shouldKeep: () => becameActive });
+  assert.deepEqual(out.skipped, ['qwen3.5:4b-q4_K_M']);
+  assert.equal(seen.length, 0);
+});
+
+test('journal localTurn acquires and releases modelUsageTracker and waits on GPU reservation', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-track-'));
+  const storage = new Storage({ dataDir: dir });
+  const runLedger = new RunLedger({ storage });
+  t.after(() => { storage.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const { createJournalRoutes } = require('../app/server/journal');
+  const events = [];
+  const tracker = createModelUsageTracker();
+  const routes = createJournalRoutes({
+    ANSWER_RESERVE: 512,
+    CHAT_MODEL_TIMEOUT_MS: 5000,
+    MODEL: 'qwen3:4b-instruct-32k',
+    OLLAMA_URL: 'http://ollama.test',
+    TEXT_KEEP_ALIVE: '5m',
+    TEXT_NUM_CTX: 4096,
+    coordinator: { route: () => ({ class: 'private', why: 'journal', order: [{ provider: 'ollama', model: 'qwen3:4b-instruct-32k' }] }) },
+    fitMessages: msgs => msgs,
+    journal: {
+      disabled: false,
+      window: () => ({ rest: 'note' }),
+      search: () => ({ items: [{ id: 'j1', title: 'Note', text: 'Test note', at: '2026-12-01T00:00:00Z' }] }),
+      get: () => null
+    },
+    json: () => {},
+    modelFetchWithTimeout: async () => {
+      events.push(['fetch', tracker.activeModels()]);
+      return { ok: true, status: 200, text: async () => JSON.stringify({ message: { content: 'Answer from note' } }) };
+    },
+    prints: async () => [],
+    readBody: async () => ({}),
+    runLedger,
+    storageError: () => {},
+    trackModelUsage: m => tracker.track(m),
+    waitForGpu: opts => tracker.waitIfGpuReserved(opts)
+  });
+
+  const { done } = routes.startPastWork({ question: 'What is in my note?' });
+  const finished = await done;
+  assert.equal(finished.status, 'completed');
+  assert.deepEqual(events, [['fetch', ['qwen3:4b-instruct-32k']]]);
+  assert.equal(tracker.activeCount(), 0);
+});
