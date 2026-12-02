@@ -8,16 +8,19 @@ the nightly backup copy to OneDrive.
 
 ## What's in it
 
-| Area | Pages |
+| Area | Pages (tabs in parentheses) |
 |---|---|
-| Home | Home, Inbox (alerts and approvals) |
-| Workspace | Chat, Images, Library, Projects (with Sources and Memory) |
-| Automate | Missions (specialist agents), Automations, n8n workflows, Browser & computer, Monitors |
-| Build | Change requests, Issues and quality signals, Claude Code (progress board and chat), Files, Repository, PowerShell |
-| System | Health, Models, Integrations, Runs, Audit log |
+| Home | Home, Decisions (alerts, approvals and what was decided) |
+| Work | Work (Agent World, Assistant automations) |
+| Projects | Projects (Sources, Memory, Library) |
+| Improve | Changes, In progress, Shipped, Signals, Research, Claude Code, Atlas |
+| System | Assistant, one page with cards for Assistant status, Models, Developer tools (Files, Repository, PowerShell, Browser & computer, n8n workflows), Assistant settings and Audit log |
 
-Page names come from `app/public/view-registry.js`. The page structure is being reorganized per the
-[evolution roadmap](docs/superpowers/specs/2026-10-15-localai-evolution-design.md). GridCraft spreadsheets are under System › Spreadsheets.
+Chat, Images and Spreadsheets have no rail entry: Home's composer opens Chat and Images, and Spreadsheets is a kind of Work.
+Runs shows inside Work. Page names come from `app/public/view-registry.js`, which also lists the retired page ids and the
+pages that replaced them (`ALIASES`). Navigation is drawn to the home platform's baseline in Pi Hub, not to the older
+[evolution roadmap](docs/superpowers/specs/2026-10-15-localai-evolution-design.md), which is kept as history. GridCraft spreadsheets are reached
+from Work and from Home's Spreadsheet mode.
 On an iPhone or Apple Watch, one Siri Shortcut asks Local AI anything by voice ([Apple Watch and Siri](docs/APPLE-WATCH.md)).
 
 ## Where it runs
@@ -47,8 +50,10 @@ conventions are in [Development](docs/DEVELOPMENT.md).
 
 ## Changing the appliance
 
-Branch, open a pull request, wait for CI, merge. The host deploys `main` by itself; how to confirm a release
-went live is in [Deploy › The normal path](docs/DEPLOY.md#the-normal-path-merge-and-wait).
+Branch and open a pull request. There are no GitHub Actions workflows: `npm run ci -- <PR>` tests it on the Mac, and
+`npm run ship -- <PR>` runs that, merges on green and moves the `release` branch. The host deploys `release`, not `main`,
+so a PR merged on GitHub without ship deploys nothing. How to confirm a release went live is in
+[Deploy › The normal path](docs/DEPLOY.md#the-normal-path-merge-and-wait).
 
 ## Documentation
 

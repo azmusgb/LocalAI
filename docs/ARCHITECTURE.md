@@ -53,17 +53,17 @@ The appliance also health-probes two optional services on the Mac (`MAC_AI_HOME_
 Navigation is defined once in `app/public/view-registry.js`: five domains, each with pages (a page with
 `parent` is a tab of another page).
 
-| Domain | Pages (tabs in parentheses) |
+| Domain | Pages (tabs or cards in parentheses) |
 |---|---|
-| Home | Home, Inbox (Alerts, Approvals) |
-| Workspace | Chat, Images, Library, Projects (Projects, Sources, Memory) |
-| Automate | Missions, Automations, n8n workflows, Browser & computer, Monitors |
-| Build | Change requests, Issues (Issues, Quality signals), Claude Code, Files, Repository, PowerShell |
-| System | Health, Models, Services, Runs, Audit log |
+| Home | Home, Decisions (the page keeps the id and address `inbox`) |
+| Work | Work (Agent World, Assistant automations) |
+| Projects | Projects (Sources, Memory, Library) |
+| Improve | Changes, In progress, Shipped, Signals, Research, Claude Code, Atlas |
+| System | Assistant (cards: Assistant status, Models, Developer tools, Assistant settings, Audit log; Developer tools holds Files, Repository, PowerShell, Browser & computer, n8n workflows) |
 
-The page structure is being reorganized per the [evolution roadmap](superpowers/specs/2026-10-15-localai-evolution-design.md); this table is the current map.
+Chat, Images, Spreadsheets and Runs are hidden pages with no rail entry; a link to `#ask` or `#create` opens Home and `#runs` opens Work. The registry's `ALIASES` map every retired page id to the page that replaced it. The [evolution roadmap](superpowers/specs/2026-10-15-localai-evolution-design.md) is kept as history; the registry is the current map.
 
-GridCraft is the Projects › Spreadsheets page (`#spreadsheets`); the old `/gridcraft.html` sends you there. New installs hide the Build tools until they are used
+GridCraft is the hidden Spreadsheets page (`#spreadsheets`), a kind of Work; the old `/gridcraft.html` sends you there. New installs hide the Build tools until they are used
 (`developerHistory` in `GET /api/config`).
 
 ## Ports
@@ -94,7 +94,7 @@ forwards it. Nothing on the Mac listens for the appliance.
 - **GridCraft** requests go browser → `/api/gridcraft/run` → bridge `:8787` → one `gridcraft_ai.py --once` run.
 - **PowerShell** jobs are created and approved on `:3090`, signed in the browser, then pulled by the host runner
   from `/api/powershell/host/next` and verified before they run.
-- **Runs** (chat, images, missions, automations, engineering) are recorded in one ledger, shown in **System › Runs**.
+- **Runs** (chat, images, missions, automations, engineering) are recorded in one ledger, shown in **Work** (the hidden Runs page).
 - **Deploys** come from the host pulling `origin/release`, which only `npm run ship` moves; never from the app,
   and never from `main` (see [Deploying](DEPLOY.md)).
 - **Change requests** plan a patch with a local model. A `self` change is staged in a copy of `SELF_APP_ROOT`

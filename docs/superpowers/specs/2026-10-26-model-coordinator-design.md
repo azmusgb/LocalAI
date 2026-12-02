@@ -1,6 +1,6 @@
 # Model coordinator: the right model for each request
 
-Written 26 Oct 2026 for the owner's review. **Status: draft, not started.** The owner asked (26 Oct) to
+Written 26 Oct 2026 for the owner's review. **Status: built as `app/model-coordinator.js` (PR #402, 26 Oct 2026); this is the design as written.** The owner asked (26 Oct) to
 "install/implement/update coordinator to use the proper ai api based on the type of request", after asking for free,
 safe, US-based AI APIs.
 

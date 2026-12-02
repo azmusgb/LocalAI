@@ -1,6 +1,6 @@
 # Knowledge loop: research, evidence and controlled improvement
 
-**Status:** proposed, design only. Nothing here is approved or built.
+**Status:** design merged in #584 (19 Nov 2026). Step 1, the research intake in `app/research/`, shipped in #586; the later steps are not recorded here.
 **Date:** 2026-11-19
 **Answers:** the owner's "Master Engineering Brief" (autonomous knowledge, research and evolution platform, working name "Knowledge Command"), first assignment: inspect and design.
 **Read at:** LocalAI `b01e8b68`, pi-hub `c7ec699` (plus open PR #288), print-lab `39ec96e`, appliance-ui `3575e8f` (2.23.2), each at `origin/main` after a fetch.
