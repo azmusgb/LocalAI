@@ -35,7 +35,7 @@ Start with the [project README](../README.md) for what LocalAI is.
 - [Workshop display](WORKSHOP-DISPLAY.md): the Services card for the touchscreen beside the printer: its status, opening its own portal, its address and Tailscale route.
 - [ComfyUI](../host/comfyui/README.md): image generation service and engines.
 - [PowerShell bridge](../host/powershell-bridge/README.md): the host runner behind the PowerShell Workbench.
-- [Integrations](INTEGRATIONS.md): which tool owns which capability, and the integration roadmap.
+- [Integrations](INTEGRATIONS.md): which tool owns which capability.
 
 ## Design records
 

@@ -9,12 +9,12 @@ fit together see [Architecture](ARCHITECTURE.md).
   runtime dependency; the only dev dependency is Playwright 1.63.0.
 - Chromium for Playwright, for the browser tests.
 - PowerShell 7 (`pwsh`) to run the deploy validator and the deploy contract tests.
-- Python 3 to syntax-check the GridCraft bridge and agent (CI does).
+- Python 3 to syntax-check the GridCraft bridge and agent (local CI does).
 - Ollama only if you want real model replies; the server and every test run without it.
 
 ```sh
 npm ci
-npx playwright install chromium            # Linux CI: npx playwright install --with-deps chromium
+npx playwright install chromium            # Linux: npx playwright install --with-deps chromium
 ```
 
 ## Run the server locally
@@ -93,8 +93,8 @@ in a checkout, else `APP_VERSION` (`appVersion` in `app/release.js`). Features a
 | `npm test` | Every `tests/*.test.cjs` with `node --test`: storage, API, runs, orchestrator, chat relay, Mac bridge/hook/CLI/installer, security and front-end contracts | Node only; tests start their own servers on free ports |
 | `npm run lint` | ESLint over the repo (`eslint.config.mjs`): correctness rules only (undefined and unused names, duplicate keys, unreachable code, fallthrough), no formatting rules. `tests/lint.test.cjs` runs the same check inside `npm test` | `npm ci` (eslint is a devDependency; without it the `npm test` check skips) |
 | `npm run test:browser` | `tests/run-browser.mjs`: every `tests/*-ui.mjs` Playwright suite in turn, reporting all failures at the end | A running server at `LOCALAI_URL` (default `http://127.0.0.1:3080`) |
-| `pwsh -NoProfile -File deploy/Test-LocalAI-Candidate.ps1 -CandidateRoot . -LocalNode` | The deploy validator, as CI runs it. Its string and file contracts also run in `npm test` ([Deploy check in `npm test`](#deploy-check-in-npm-test)) | `pwsh` |
-| `pwsh -NoProfile -File tests/Test-LocalAI-DeployContracts.ps1` | Deploy and rollback scripts against mocked Docker, git and robocopy | `pwsh`; CI runs it on Windows only |
+| `pwsh -NoProfile -File deploy/Test-LocalAI-Candidate.ps1 -CandidateRoot . -LocalNode` | The deploy validator, as local CI runs it. Its string and file contracts also run in `npm test` ([Deploy check in `npm test`](#deploy-check-in-npm-test)) | `pwsh` |
+| `pwsh -NoProfile -File tests/Test-LocalAI-DeployContracts.ps1` | Deploy and rollback scripts against mocked Docker, git and robocopy | `pwsh`; local CI does not run it. Run it under `powershell` on the PC for host script changes |
 
 Browser tests against a disposable server on a spare port:
 
@@ -199,8 +199,9 @@ between ship's last fetch and its own merge, or one made without ship; GitHub ca
 
 Local CI steps, in order: `node --check` on every `app/*.js`, `app/public/*.js`, `tests/*.mjs`, `tests/*.cjs`;
 `npm test`; Python syntax; with `pwsh`, PowerShell syntax and `Test-LocalAI-Candidate.ps1 -LocalNode`; no private keys
-under `app/`; the kit checks; then the browser suites, in workers each with a fresh server (above). Nothing runs after a merge, because the
-auto-deploy certifies `main` itself before promoting it.
+under `app/`; the kit checks; then the browser suites, in workers each with a fresh server (above). Nothing runs after a merge: the host's
+`LocalAI Safe Deploy` task deploys the `release` branch, which only `npm run ship` moves, and it certifies that commit with the deploy validator before
+promoting it. A commit on `main` that ship did not release is not deployed.
 
 Not covered by local CI: Windows PowerShell 5.1 and Windows-only Node runs. For a change to `deploy/**` or host
 PowerShell, run `tests\Test-LocalAI-DeployContracts.ps1` under `powershell` on the PC before shipping.
@@ -252,8 +253,8 @@ Use `--ds-*` tokens for new styles and the `LocalAIKit` helpers (`ui-kit` sectio
   rather than strings in `Invoke-RestMethod` bodies, set `[Console]::OutputEncoding` to UTF-8 before reading
   git output, and do not wrap native commands such as `git` in `$ErrorActionPreference = 'Stop'` (their stderr
   becomes a terminating error).
-- **Workflow:** branch, pull request, CI green (the workflows that apply), merge; then follow
-  [Deploy › The normal path](DEPLOY.md#the-normal-path-merge-and-wait).
+- **Workflow:** branch, pull request, local CI green (`npm run ci -- <PR>`), then `npm run ship -- <PR>`, which merges and moves
+  `release`; then follow [Deploy › The normal path](DEPLOY.md#the-normal-path-merge-and-wait). Merging on GitHub does not deploy.
 - Design specs and plans for larger changes go in `docs/superpowers/specs/` and `docs/superpowers/plans/`.
 
 

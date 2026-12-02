@@ -1,6 +1,6 @@
 # Answer feedback: design
 
-Date: 2026-11-19 · Status: **proposed** (approved when the owner merges this PR; nothing is built before that)
+Date: 2026-11-19 · Status: **built** (`app/answer-feedback.js`, PR #568, 19 Nov 2026); this is the design as written
 Governed by: platform amendment A28 (`pi-hub/docs/superpowers/specs/2026-11-19-amendment-a28-memory-core.md`), which
 lists this under "Not decided here" and holds it to D5.
 
