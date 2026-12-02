@@ -293,6 +293,13 @@ test('malformed or invalid --main queues the report without main, logs why, and 
     mainOf({ behind: { commits: 0, prs: [], prs_more: 0 } }),            // behind by nothing
     mainOf({ state: 'current', github_main: A, behind: { commits: 2, prs: [], prs_more: 0 } }),
     mainOf({ fetched_at: 'yesterday' }),
+    mainOf({ state: ['behind'] }),                                       // not a string: once a TypeError that lost the report
+    mainOf({ state: { behind: true } }),
+    mainOf({ state: 5 }),
+    '['.repeat(1500) + ']'.repeat(500),                                 // deeply nested and unbalanced
+    mainOf({ state: 'current', github_main: C, behind: { commits: 0, prs: [], prs_more: 0 } }),  // current, but main isn't live
+    mainOf({ github_main: A }),                                          // behind, but main is live
+    mainOf({ github_main: 'aaaaaaa' }),                                  // the same, with main short
   ];
   for (const raw of bad) {
     const dir = home();
@@ -323,6 +330,40 @@ test('an oversized --main is dropped unread; a long PR list is capped at 20', { 
   const [r] = outboxOf(capped);
   assert.deepEqual(r.main.behind, { commits: 30, prs: many.slice(-20), prs_more: 15 });
   assert.ok(Buffer.byteLength(JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'target')))) < 4096);
+});
+
+test('parse_main never raises: an unexpected failure is "malformed"', { skip: !python, timeout: 30000 }, () => {
+  // argv is always a string, so call it directly with values that make the checks themselves fail
+  const code = `import sys; sys.path.insert(0, ${JSON.stringify(path.dirname(SCRIPT))}); import watch
+print(watch.parse_main(123, "${A}")); print(watch.parse_main('{"state":"current","github_main":"${A}","live":"${A}"}', 5))`;
+  const out = execFileSync(python, ['-I', '-c', code], { encoding: 'utf8' });
+  assert.deepEqual(out.trim().split('\n'), ["(None, 'malformed')", "(None, 'malformed')"]);
+});
+
+test('a short GitHub main that names the live commit is current', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  assert.equal((await queueMain(dir, '--main', mainOf({ state: 'current', github_main: 'aaaaaaa', behind: null }))).status, 0);
+  assert.equal(outboxOf(dir)[0].main.state, 'current');
+});
+
+test('two --main flags are refused, both of them; the report still goes', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  const out = await queueMain(dir, '--main', mainOf(), '--main', mainOf({ state: 'current', github_main: A, behind: null }));
+  assert.equal(out.status, 0);
+  assert.match(out.stderr, /--main not used \(more than one --main\); release report queued without it/);
+  const [r] = outboxOf(dir);
+  assert.equal(r.commit, A);
+  assert.ok(!('main' in r) && !('head' in r));
+});
+
+test('a report that would pass Pi Hub\'s size limit with main goes without main and head', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();  // a valid main can't reach 4096 bytes today, so the limit is lowered to show the guard holds
+  const out = await runWith(dir, 'http://127.0.0.1:9', ['--queue-release', 'print-lab', A, '0', '--main', mainOf()], { MAC_WATCH_REPORT_MAX: '300' });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stderr, /--main not used \(report would be \d+ bytes\); release report queued without it/);
+  const [r] = outboxOf(dir);
+  assert.equal(r.commit, A);
+  assert.ok(!('main' in r) && !('head' in r));
 });
 
 test('without --main the report is exactly as before', { skip: !python, timeout: 30000 }, async () => {

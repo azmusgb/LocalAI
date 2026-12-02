@@ -40,7 +40,7 @@ OUTBOX_KEEP = 20
 MAIN_MAX = 2048  # bytes of --main read at all
 MAIN_STATES = {"current", "behind", "unknown"}
 MAIN_PRS = 20  # PR numbers kept (the newest); the rest are counted in prs_more
-REPORT_MAX = 4096  # Pi Hub's MAX_BODY (hub/releases.py)
+REPORT_MAX = 4096  # Pi Hub's MAX_BODY (hub/releases.py); MAC_WATCH_REPORT_MAX lowers it in tests
 SHA = re.compile(r"[0-9a-f]{7,40}")
 NOTICES = os.path.join(CHAT_DIR, "notice-outbox.json")
 NOTICE_MAX_AGE = 3600  # seconds a notice Pi Hub hasn't taken is still worth sending
@@ -114,10 +114,22 @@ def _text(value, top):
     return isinstance(value, str) and len(value) <= top
 
 
+def _same(a, b):
+    """Two names for one commit: a short name is a prefix of the full one."""
+    return bool(a and b) and (a.startswith(b) or b.startswith(a))
+
+
 def parse_main(raw, commit):
     """`--main` checked: (the main to report, None) or (None, why it isn't used). Only the known keys are kept, the PR
-    list is capped at MAIN_PRS, and a state its own numbers contradict is refused, so `current` is only ever what the
-    caller said and showed."""
+    list is capped at MAIN_PRS, and a state its own commits or numbers contradict is refused, so `current` is only ever
+    what the caller said and showed. Never raises: a bad --main must not lose the report."""
+    try:
+        return _parse_main(raw, commit)
+    except Exception:
+        return None, "malformed"
+
+
+def _parse_main(raw, commit):
     if raw is None:
         return None, "no value"
     if len(raw.encode("utf-8", "replace")) > MAIN_MAX:
@@ -129,12 +141,12 @@ def parse_main(raw, commit):
     if not isinstance(m, dict):
         return None, "not an object"
     state, github_main, live = m.get("state"), m.get("github_main"), m.get("live")
-    if state not in MAIN_STATES:
+    if not isinstance(state, str) or state not in MAIN_STATES:
         return None, "unknown state"
     for v in (github_main, live):
         if v is not None and not (isinstance(v, str) and SHA.fullmatch(v)):
             return None, "not a commit"
-    if live is not None and not (commit.startswith(live) or live.startswith(commit)):
+    if live is not None and not _same(live, commit):
         return None, "about another commit"
     if m.get("reason") is not None and not _text(m["reason"], 64):
         return None, "bad reason"
@@ -157,9 +169,9 @@ def parse_main(raw, commit):
         out["behind"] = {"commits": b["commits"], "prs": prs[-MAIN_PRS:],
                          "prs_more": b["prs_more"] + max(0, len(prs) - MAIN_PRS)}
     commits = (out["behind"] or {}).get("commits")
-    if state == "behind" and not (github_main and live and commits):
+    if state == "behind" and not (github_main and live and commits and not _same(github_main, live)):
         return None, "behind with nothing to be behind"
-    if state == "current" and not (github_main and live and commits in (None, 0)):
+    if state == "current" and not (github_main and live and commits in (None, 0) and _same(github_main, live)):
         return None, "current without the numbers for it"
     return out, None
 
@@ -180,7 +192,11 @@ def queue_release(target, commit, dirty, message="", main=None):
     if main is not None:
         with_main = {**report, "main": main, **({"head": main["github_main"]} if main["state"] == "behind" else {})}
         size = len(json.dumps({k: v for k, v in with_main.items() if k != "target"}).encode())
-        if size < REPORT_MAX:
+        try:
+            limit = int(os.environ.get("MAC_WATCH_REPORT_MAX") or REPORT_MAX)
+        except ValueError:
+            limit = REPORT_MAX
+        if size < min(limit, REPORT_MAX):
             report = with_main
         else:
             print(f"mac-watch: --main not used (report would be {size} bytes); release report queued without it",
@@ -277,7 +293,10 @@ def main():
     if sys.argv[1:2] == ["--queue-release"]:
         target, commit, dirty = (sys.argv[2:5] + ["", "", ""])[:3]
         rest, main, why = sys.argv[5:], None, None
-        if "--main" in rest:  # anything else after the three is ignored, as before
+        # Anything else after the three is ignored, as before. Two --main flags are ambiguous, so neither is used.
+        if rest.count("--main") > 1:
+            why = "more than one --main"
+        elif "--main" in rest:
             i = rest.index("--main")
             main, why = parse_main(rest[i + 1] if i + 1 < len(rest) else None, (commit or "").lower())
         error = queue_release(target, commit, dirty == "1", main=main)
