@@ -44,6 +44,7 @@ function createAgents(ctx) {
   }
   async function runEngineeringPlannerModel(prompt, system, timeoutMs=ENGINEERING_MODEL_TIMEOUT_MS){
     const started=Date.now();
+    const releaseUsage=track(MODEL);
     let watchdogAborted=false;
     const payload=Buffer.from(JSON.stringify({
       model:MODEL,
@@ -68,6 +69,7 @@ function createAgents(ctx) {
         if(settled)return;
         settled=true;
         if(timer)clearTimeout(timer);
+        try{releaseUsage()}catch{}
         fn(value);
       };
       const fail=(e)=>{

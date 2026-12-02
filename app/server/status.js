@@ -5,7 +5,8 @@
 // what this code uses from the rest of the server.
 function createStatus(ctx) {
   const { APP_VERSION, CAPABILITY_CACHE_MS, COMFY_URL, LOCAL_UI_PORT, MAC_AI_HOME_URL, MAC_DSH_URL, MODEL, N8N_URL, OLLAMA_URL, POWERSHELL_BRIDGE_TOKEN, PROXY_URL, REPORT_PATH, SEARXNG_URL, STATUS_STORE, URL, agentRunStore, buildImageModelCatalog, changeStore, createModelPulls, effectiveEngineeringRuns, fetchWithTimeout, fs, getImageModelLists, imageEngines, issueStore, json, listenPort, loadOllamaModelRuntime, notifier, notifyLib, projectStore, readBody, readState, recordActivity, release, sameOriginJson, storageError, watchdog, writeState } = ctx;
-  const capabilityCache = { expiresAt: 0, value: null, reset() { this.expiresAt = 0; this.value = null; } };
+  const { clearShowCache } = require('../model-runtime');
+  const capabilityCache = { expiresAt: 0, value: null, reset() { this.expiresAt = 0; this.value = null; clearShowCache(); } };
 
   async function probe(name, label, url, goodCodes = [200], timeoutMs = 3000, required = true) {
     const started = Date.now();

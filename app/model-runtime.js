@@ -144,6 +144,7 @@ async function readJson(fetchWithTimeout, url, timeoutMs, options = {}) {
 
 const defaultShowCache = new Map();
 const SHOW_CACHE_TTL_MS = 10 * 60 * 1000;
+function clearShowCache(showCache = defaultShowCache) { showCache?.clear?.(); }
 
 async function loadOllamaModelRuntime({ baseUrl, fetchWithTimeout, defaultModel, timeoutMs = 5000, includeCapabilities = false, showCache = defaultShowCache, now = Date.now }) {
   if (typeof fetchWithTimeout !== 'function') throw new Error('fetchWithTimeout is required');
@@ -191,6 +192,7 @@ async function loadOllamaModelRuntime({ baseUrl, fetchWithTimeout, defaultModel,
 
 module.exports = {
   buildRuntimeSnapshot,
+  clearShowCache,
   installedList,
   installedModel,
   loadedList,

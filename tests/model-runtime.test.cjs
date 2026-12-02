@@ -171,4 +171,16 @@ test('loadOllamaModelRuntime enriches cached /api/show capabilities, context, an
     showCache: cache
   });
   assert.equal(showCalls.filter(m => m === 'qwen3.5:4b-q4_K_M').length, 1);
+
+  // Explicit cache invalidation forces fresh /api/show lookup (e.g. after model pull/delete)
+  const { clearShowCache } = require('../app/model-runtime');
+  clearShowCache(cache);
+  await loadOllamaModelRuntime({
+    baseUrl: 'http://ollama:11434',
+    fetchWithTimeout: fakeFetch,
+    defaultModel: 'qwen3.5:4b-q4_K_M',
+    includeCapabilities: true,
+    showCache: cache
+  });
+  assert.equal(showCalls.filter(m => m === 'qwen3.5:4b-q4_K_M').length, 2);
 });
