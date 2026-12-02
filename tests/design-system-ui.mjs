@@ -52,11 +52,12 @@ const origin = new URL(base).origin;
 const requested = [];
 foundation.on('request', r => requested.push(r.url()));
 await foundation.goto(base, { waitUntil: 'networkidle' });
-await check('font is Archivo from /fonts and no cross-origin requests', async () => {
+await check('font is Archivo from the kit (/ui/) and no cross-origin requests', async () => {
   const foreign = requested.filter(u => /^https?:/.test(u) && new URL(u).origin !== origin);
   assert.deepEqual(foreign, []);
   assert.ok(await foundation.evaluate(async () => { await document.fonts.load('16px Archivo'); return document.fonts.check('16px Archivo') }), 'Archivo not loaded');
-  assert.ok(requested.some(u => u.includes('/fonts/archivo-latin-ui.woff2')), 'font not fetched from /fonts');
+  const fonts = requested.filter(u => /\.woff2(\?|$)/.test(u)).map(u => new URL(u).pathname);
+  assert.deepEqual(fonts, ['/ui/archivo-latin-ui.woff2'], 'Archivo comes only from the kit copy in /ui/ (one request, nothing from /fonts/)');
   const family = await foundation.evaluate(() => getComputedStyle(document.body).fontFamily);
   assert.match(family, /^"?Archivo/);
 });

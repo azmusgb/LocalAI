@@ -15,7 +15,7 @@ const ARROW = /System\s*(?:›|&rsaquo;|&#8250;|>)\s*/g;
 function files(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) return e.name === 'ui' || e.name === 'fonts' ? [] : files(p); // ui/ is the vendored kit
+    if (e.isDirectory()) return e.name === 'ui' ? [] : files(p); // ui/ is the vendored kit
     return /\.(js|html)$/.test(e.name) ? [p] : [];
   });
 }

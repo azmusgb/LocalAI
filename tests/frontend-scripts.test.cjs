@@ -41,6 +41,15 @@ test('the service worker precaches every stylesheet the page links', () => {
   assert.deepEqual(sheets.filter(s => !shell.includes(`'${s}'`)), []);
 });
 
+// The Archivo font comes from the kit (/ui/tokens.css declares it, relative to /ui/), so the shell precaches that copy;
+// app/public/fonts/ held a second, identical copy until it was removed.
+test('the service worker precaches the kit font and nothing from /fonts/', () => {
+  const shell = fs.readFileSync(path.join(pub, 'sw.js'), 'utf8').match(/const SHELL=\[([^\]]*)\]/)[1];
+  assert.ok(shell.includes(`'/ui/archivo-latin-ui.woff2'`), 'sw.js SHELL precaches /ui/archivo-latin-ui.woff2');
+  assert.ok(!shell.includes(`'/fonts/`), 'sw.js SHELL lists nothing under /fonts/');
+  assert.ok(!fs.existsSync(path.join(pub, 'fonts')), 'app/public/fonts/ is gone; the kit copy is the only one');
+});
+
 // Agent World's on-demand modules (app/public/aw/*.js) are not in index.html: ui.js loads the ones in AW_MODS the first
 // time the city is on screen, and the service worker precaches them so the city works offline too.
 test('every Agent World on-demand module is in the loader and precached, and none is in index.html', () => {
