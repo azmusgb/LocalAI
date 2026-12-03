@@ -175,6 +175,18 @@ test('ollama turns use the configured context and keep-alive', async () => {
   await assert.rejects(turn({ model: 'gpt-oss:120b-cloud', messages: [], tools: [] }), /locally installed/);
 });
 
+test('agent turns ask Ollama not to reason, unless the caller asks for it', async () => {
+  // Without an explicit think:false a reasoning model reasons on every turn: on the PC, mimo-v2.6:9b spent all
+  // three eval repo tasks' 600 s budget reasoning (2 Dec). Ollama accepts think:false from any model.
+  const { createOllamaTurn } = require('../app/agent-runtime');
+  const bodies = [];
+  const fetchImpl = async (url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, body: [Buffer.from(JSON.stringify({ message: { role: 'assistant', content: 'ok' } }))] }; };
+  await createOllamaTurn({ ollamaUrl: 'http://x', fetchImpl })({ model: 'mimo-v2.6:9b', messages: [], tools: [] });
+  await createOllamaTurn({ ollamaUrl: 'http://x', fetchImpl, think: true })({ model: 'mimo-v2.6:9b', messages: [], tools: [] });
+  assert.equal(bodies[0].think, false);
+  assert.equal(bodies[1].think, true);
+});
+
 test('a model without tool support falls back to one grounded prompt', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-runtime-'));
   const legacy = [];

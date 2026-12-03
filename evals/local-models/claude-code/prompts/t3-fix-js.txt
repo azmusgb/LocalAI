@@ -1,0 +1,1 @@
+tests/status.test.js fails. Fix the source so it passes, following this repo's CLAUDE.md, then commit.
