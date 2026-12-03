@@ -12,6 +12,8 @@ const ACTIVITY_ICON = {chat:'compose',conversation:'compose',research:'globe',im
 const phaseLabels = {idle:'Idle',routing:'Routing',sending:'Preparing',streaming:'Responding',searching:'Researching',generating:'Generating',done:'Complete',error:'Needs attention'};
 
 function esc(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const api=async(url,opt={})=>{const r=await fetch(url,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);return j};
+const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 // Platform phrases come from the kit (/ui/needs.js, loaded before this module) and are never typed here (appliance-ui
 // DESIGN.md, Words). The kit's nothing-waiting line has no key: renderList([]) draws it. A kit that didn't load gives
 // no words, and the console says so once.
@@ -72,9 +74,7 @@ function activityHtml(item){const run=item.meta?.runId?`<button class="link-btn"
 
 // Data loaders for pages whose content is fetched on open. Every route (rail, tabs, mobile sheet, ⌘K) goes through showView.
 const VIEW_LOADERS={inbox:()=>loadInbox(),memory:()=>loadMemory(),powershell:()=>loadPowerShellJobs()};
-// After a navigation, focus goes to the new page (its heading, else the page itself) so keyboard and screen-reader
-// users land where the page changed. Not on first load, and not when switching tabs inside a page.
-// The element that last had focus: hiding a page drops focus to the body before showView can look.
+// Nav moves focus to the heading/page (except first load, tab switches, or return from run view).
 let lastFocused=null,lastFocusAt=0;document.addEventListener('focusin',e=>{lastFocused=e.target;lastFocusAt=Date.now()});
 window.addEventListener('pointerdown',e=>{lastFocused=e.target.closest?.('button,a,[tabindex],input,select,textarea')||null;lastFocusAt=Date.now()},true);
 function announcePage(id,first,from){
@@ -82,16 +82,10 @@ function announcePage(id,first,from){
   const force=window.LocalAIFocusNext;window.LocalAIFocusNext=false;
   if(first&&!force)return;
   const sec=$(id);if(!sec)return;
-  // Leaving the run view: it hands focus back to what opened it, so don't move it here.
   if(!force&&from?.closest?.('#runDrawerBackdrop,#runDetailsSheet'))return;
-  // `from` is what had focus before the old page was hidden (hiding it drops focus to the body).
   const strip=!force&&from?.closest?.('.ux-tabs[role="tablist"],.ux-page-strip,[role="tablist"]');
-  // A tab switch: each page has its own copy of the tab strip, so keep focus on the same tab in the new copy.
-  // The page strip sits above every page: keep focus on its current button (the hash change took focus off it).
   if(strip&&!strip.closest('.view')){requestAnimationFrame(()=>(strip.querySelector('[aria-current="page"]')||from).focus?.({preventScroll:true}));return}
   if(strip){if(strip.closest('.view')===sec)return;requestAnimationFrame(()=>{const t=sec.querySelector('.ux-tabs[role="tablist"] .ux-tab.active,.ux-tabs [aria-selected="true"]');if(t)t.focus({preventScroll:true})});return}
-  // The new page already put focus somewhere inside itself on purpose (Work's "Start something" focuses the composer), or
-  // the person moved focus before this frame came (a busy first load can delay it past their next key): keep it.
   const at=Date.now();
   requestAnimationFrame(()=>{const a=document.activeElement;if(!force&&(lastFocusAt>at||a&&a!==document.body&&sec.contains(a)))return;const h=[...sec.querySelectorAll('h1')].find(x=>x.offsetParent!==null),t=h||sec;if(!t.hasAttribute('tabindex'))t.setAttribute('tabindex','-1');t.focus({preventScroll:true})});
 }
@@ -181,7 +175,7 @@ function renderSources(meta,sources=[]){
 }
 function recentConversationContext(){return state.messages.slice(-4).map(m=>`${m.role.toUpperCase()}: ${String(m.content||'').slice(0,5000)}`).join('\n\n')}
 async function resolveIntentRequest(text,mode='auto'){
-  try{const r=await fetch('/api/route',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,mode,messages:state.messages.slice(-12).map(({role,content})=>({role,content}))})});const j=await r.json();if(r.ok)return j}catch{}
+  try{return await post('/api/route',{text,mode,messages:state.messages.slice(-12).map(({role,content})=>({role,content}))})}catch{}
   return localRoute(text,mode);
 }
 function engineeringRequestWithContext(text,route){
@@ -215,15 +209,6 @@ function engineeringRunText(run) {
 
   return `Engineering status: ${run.status || 'unknown'}\nRun: ${run.id}\nAttempt: ${attempt}${change}`;
 }
-
-
-
-
-
-
-
-
-
 async function pollEngineeringIntent(runId,msg=null){
   if(msg&&!state.messages.includes(msg))return;
   try{
@@ -296,7 +281,7 @@ async function pollEngineeringIntent(runId,msg=null){
 async function submitEngineeringIntent(request,{assistantIndex=null,navigate=false}={}){
   if(navigate)goTo('inProgress');
   const msg=assistantIndex!==null?state.messages[assistantIndex]||null:null;setPhase('sending','Starting Engineering Agent…');if(msg){msg.content='Engineering request accepted. Starting the real Engineering Agent…';renderMessages()}
-  const r=await fetch('/api/engineering/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request,target:'self',root:'app',maxAttempts:3})});const data=await r.json();if(!r.ok)throw new Error(data.error||`HTTP ${r.status}`);const run=data.run;
+  const run=(await post('/api/engineering/start',{request,target:'self',root:'app',maxAttempts:3})).run;
   if(msg&&state.messages.includes(msg)){msg.content=engineeringRunText(run);msg.streaming=true;renderMessages()}
   pollEngineeringIntent(run.id,msg);return run;
 }
@@ -475,7 +460,7 @@ function showBatch(images){const box=$('imageBatch');if(!images||images.length<2
 function showImage(url,metaText,usedPrompt,original,threadId){imageUi.last={imageUrl:url,prompt:original||''};$('imageFixCompare').hidden=true;showPreviewBar(null);imageUi.threadId=threadId||null;const src=cacheBust(url);if(!src)return;$('imageStage').innerHTML='';$('generatedImage').src=src;$('imageResult').style.display='block';$('imageMeta').textContent=metaText||'';$('imageOpen').href=src;$('imageActions').hidden=false;const showUsed=usedPrompt&&usedPrompt!==original;$('imageUsedPromptBox').hidden=!showUsed;$('imageUsedPrompt').textContent=showUsed?usedPrompt:''}
 function imageRequestBody(){const engine=imageUi.engine,ckpt=$('checkpoint').value,num=id=>{const v=$(id).value.trim();return v===''?undefined:Number(v)};const edit=imageEditPayload();return {...edit,style:imageUi.style,count:imageUi.count,prompt:$('imagePrompt').value.trim(),engine:ckpt?undefined:engine,checkpoint:ckpt||undefined,aspect:imageUi.aspect,upscale:!$('imageUpscaleRow').hidden&&$('imageUpscale').checked,enhance:$('imageEnhance').checked,steps:num('steps'),cfg:num('cfg'),seed:num('imageSeed'),negativePrompt:$('negativePrompt').value.trim()||undefined}}
 // The request itself: POST /api/images/generate (it returns when drawing is done) -> the response, or throws its error.
-async function startImage(body){const r=await fetch('/api/images/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);return j}
+const startImage=body=>post('/api/images/generate',body);
 const imageMetaText=j=>`${j.engineLabel||'Image'}${j.preview?' preview':''}${j.edited?' edit':''} · ${j.width}×${j.height} · ${fmtSec((j.elapsedMs||0)/1000)}${(j.images||[]).length>1?` for ${j.images.length}`:''} · seed ${j.seed??j.images?.[0]?.seed}${j.upscaled?' · upscaled':''}`;
 // Show a finished image (a response, or a run's output) in the stage; imageUi.runId says which run it is.
 function paintImage(j,runId,usedPrompt,prompt){const url=j.imageUrl||j.images?.[0]?.imageUrl;if(!url)return;showImage(url,imageMetaText(j),usedPrompt??j.usedPrompt,prompt??j.prompt,j.threadId);Object.assign(imageUi.last,{engine:j.engine,style:j.style});imageUi.runId=runId||null;showBatch(j.images);showPreviewBar(j,runId)}
@@ -529,7 +514,7 @@ $('generateBtn').addEventListener('click',()=>generateImage());
 $('imagePreviewFirst').addEventListener('change',e=>{try{localStorage.setItem(PREVIEW_KEY,e.target.checked?'1':'0')}catch{}});
 $('imageMakeFull').addEventListener('click',()=>{const p=imageUi.preview;if(!p||imageUi.busy||!imageUi.lastBody)return;generateImage({...imageUi.lastBody,preview:undefined,previewOf:p.runId,seed:p.seed})});
 $('imageKeepPreview').addEventListener('click',async e=>{const p=imageUi.preview,b=e.currentTarget;if(!p)return;const kept=b.getAttribute('aria-pressed')!=='true';b.disabled=true;
-  try{const r=await fetch('/api/library/keep',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({runId:p.runId,kept})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);
+  try{await post('/api/library/keep',{runId:p.runId,kept});
     if(imageUi.preview?.runId===p.runId)paintKeep(kept);toast(kept?'Preview kept in Library':"Preview taken out of Library. It's still in Work.");await loadLibrary();renderImageRecent()}
   catch(err){toast(`Couldn't ${kept?'keep':'un-keep'} the preview. ${err.message||err}`)}finally{b.disabled=false}});$('imageAgain').addEventListener('click',()=>imageUi.lastBody&&generateImage(imageUi.lastBody));
 $('imagePrompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();generateImage()}});
@@ -589,10 +574,10 @@ function renderLibrary(){
   let items=state.library;const query=state.librarySearch.toLowerCase();if(state.libraryKind==='pinned')items=items.filter(x=>x.pinned);else if(state.libraryKind!=='all')items=items.filter(x=>x.kind===state.libraryKind);if(query)items=items.filter(x=>`${x.title} ${x.summary} ${x.kind}`.toLowerCase().includes(query));
   {const n=state.library.length;$('librarySearch').placeholder=n?`Search ${n} thing${n===1?'':'s'} you kept…`:'Search what you kept…'}   // the count lives in the search box (F3)
   const sig=`${state.library.length}#`+items.map(x=>`${x.id}:${x.pinned}`).join('|');/* the count: taking out the last item must redraw the empty state */if(sig===state.lastLibrarySignature&&$('libraryGrid').children.length)return;state.lastLibrarySignature=sig;$('libraryGrid').innerHTML=items.length?[...items.filter(x=>x.kind!=='image').map(artifactRow),...items.filter(x=>x.kind==='image').map(artifactCard)].join(''):`<div class="empty-state">${state.library.length?'Nothing matches that search or filter.':'What you keep appears here. Tap ☆ Keep on a chat to keep it here; images you make arrive by themselves.'}</div>`;
-  qsa('.pin-artifact').forEach(b=>b.addEventListener('click',async e=>{const card=e.target.closest('[data-artifact]'),item=state.library.find(x=>x.id===card.dataset.artifact);if(!item)return;await fetch('/api/library/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id,pinned:!item.pinned})});state.lastLibrarySignature='';await Promise.all([loadLibrary(),loadWorkspace()]);}));
+  qsa('.pin-artifact').forEach(b=>b.addEventListener('click',async e=>{const card=e.target.closest('[data-artifact]'),item=state.library.find(x=>x.id===card.dataset.artifact);if(!item)return;await post('/api/library/update',{id:item.id,pinned:!item.pinned});state.lastLibrarySignature='';await Promise.all([loadLibrary(),loadWorkspace()]);}));
   qsa('.delete-artifact').forEach(b=>b.addEventListener('click',async e=>{const id=e.target.closest('[data-artifact]').dataset.artifact,it=state.library.find(x=>x.id===id),chat=['conversation','research'].includes(it?.kind);const reload=()=>{state.lastLibrarySignature='';return Promise.all([loadLibrary(),loadWorkspace(),loadActivity()])};
   // A kept chat leaves Library but stays in Work (so it asks); anything else is deleted at once, with Undo in the toast.
-  if(chat){if(!(await LocalAIUI.ask({title:`Take "${it?.title||'this chat'}" out of Library?`,effect:"It stays in Work, and you can keep it again there.",confirmLabel:'Take out'})).ok)return;await fetch('/api/library/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});await reload();return}
+  if(chat){if(!(await LocalAIUI.ask({title:`Take "${it?.title||'this chat'}" out of Library?`,effect:"It stays in Work, and you can keep it again there.",confirmLabel:'Take out'})).ok)return;await post('/api/library/delete',{id});await reload();return}
   if(await LocalAIUI.deleteItems([{kind:'library',id}],{onUndo:reload}))await reload();}));
 }
 async function loadLibrary(){try{await LocalAIUI.loadInto($('libraryGrid'),()=>LocalAIUI.fetchJson('/api/library',{cache:'no-store'}),{what:'what you kept',empty:'What you keep appears here. Tap ☆ Keep on a chat to keep it here; images you make arrive by themselves.',render:(c,j)=>{state.library=j.items||[];if(c.querySelector(':scope > .state-error,:scope > .state-loading')){c.innerHTML='';state.lastLibrarySignature=''}renderLibrary();return true}})}catch{/* the grid shows the error and a Retry */}}
@@ -689,8 +674,6 @@ init();
 
 // ===== cumulative release client ============================================
 const releaseState={config:null,projects:[],knowledge:[],agents:[],automations:[],selectedProject:'',editorPath:'',editorOriginal:''};
-const api=async(url,opt={})=>{const r=await fetch(url,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);return j};
-const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 // Same rule as the server: gated by the 1.x minor version; 2.x and later include every 1.x feature.
 function featureLevelFor(version){const [major,minor]=String(version||'1.2').split('.');return Number(major)>=2?99:(parseInt(minor,10)||2)}
 function featureLevel(){return featureLevelFor(releaseState.config?.version)}
@@ -767,8 +750,7 @@ window.addEventListener('DOMContentLoaded',()=>initReleaseFeatures().catch(e=>co
 
 // ===== product evolution client (v1.7+) =====================================
 const evo={notifications:[],memory:[],approvals:[],monitors:[],changes:[],selectedChange:'',quality:null,issues:[],engineeringRuns:[],selectedEngineeringRun:'',powerShellJobs:[],selectedPowerShellJob:''};
-async function evoApi(url,opts){const r=await fetch(url,opts);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);return j}
-async function evoPost(url,body){return evoApi(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
+const evoApi=api,evoPost=post;
 // Approvals waiting on the owner: one number, counted here and read by the bell, the Inbox pill and its "waiting" heading.
 function countPending(items){return (items||[]).filter(x=>x.status==='pending').length}
 // The Inbox pill says what waits in the words the page uses below it: "1 approval and 1 alert waiting".
