@@ -10,14 +10,13 @@ const os = require('node:os');
 const path = require('node:path');
 const { Storage } = require('../app/storage');
 const { RunLedger } = require('../app/run-ledger');
-const { spawnAppServer } = require('./spawn-server.cjs');
+const { spawnAppServer, stopChild, removeTree } = require('./spawn-server.cjs');
 
 const off = 'http://127.0.0.1:9';
 const ENV = { OLLAMA_URL: off, SEARXNG_URL: off, COMFY_URL: off, N8N_URL: off, PROXY_URL: off, MAC_AI_HOME_URL: off, MAC_DSH_URL: off };
-const tempDir = t => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-keep-stalled-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
 async function boot(t, dataDir) {
   const { child, ready } = spawnAppServer({ env: { ...ENV, DATA_DIR: dataDir, WORKSPACE_ROOT: dataDir } });
-  t.after(() => child.kill());
+  t.after(async () => { await stopChild(child); removeTree(dataDir); });
   return ready;
 }
 const keep = async (base, runId) => {
@@ -39,7 +38,7 @@ function seed(dataDir, rest) {
 const stall = (ledger, id) => { ledger.fail(id, 'No reply after 180 s'); ledger.update(id, { output: { text: 'A mutex ', stalled: true } }); };
 
 test('Keep on a thread whose last turn stalled files the answered turns only; the cut-off text is no answer', async t => {
-  const dataDir = tempDir(t);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-keep-stalled-'));
   const { first, ids: [cut] } = seed(dataDir, [stall]);
   const base = await boot(t, dataDir);
   const { status, body } = await keep(base, cut);
@@ -52,7 +51,7 @@ test('Keep on a thread whose last turn stalled files the answered turns only; th
 });
 
 test('Keep files no failed or cancelled turn, and a thread with no answer at all keeps no answer', async t => {
-  const dataDir = tempDir(t);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-keep-stalled-'));
   const failed = (ledger, id) => { ledger.fail(id, 'Model offline'); ledger.update(id, { output: { text: 'half' } }); };
   const cancelled = (ledger, id) => ledger.cancel(id, 'Client disconnected');
   const { first, ids } = seed(dataDir, [failed, cancelled]);
@@ -62,7 +61,7 @@ test('Keep files no failed or cancelled turn, and a thread with no answer at all
   assert.equal(body.item.data.response, 'A lock guards a resource.');
 
   // Only a stalled turn: kept, with no answer, not the cut-off text.
-  const dir2 = tempDir(t);
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-keep-stalled-'));
   const s = new Storage({ dataDir: dir2 });
   let only;
   try { const ledger = new RunLedger({ storage: s }); only = ledger.create({ type: 'chat', title: 'What is a mutex' }).id; stall(ledger, only); } finally { s.close(); }
