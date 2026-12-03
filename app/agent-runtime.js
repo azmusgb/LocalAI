@@ -41,12 +41,14 @@ function sumCountedUsage(runs) {
 
 // The deadline covers response bodies as well as headers, and it is the only one: modelFetch (model-http.js) has no
 // hidden 5-minute limit the way the global fetch does. No hosted SDK or tracing.
-function createOllamaTurn({ ollamaUrl, fetchImpl = modelFetch, numCtx = 32768, keepAlive }) {
+// `think` is always sent: left out, Ollama lets a reasoning model reason on every turn, and the turns ran out of time
+// (mimo-v2.6:9b, all three eval repo tasks, 2 Dec). Ollama accepts think:false from models that cannot reason.
+function createOllamaTurn({ ollamaUrl, fetchImpl = modelFetch, numCtx = 32768, keepAlive, think = false }) {
   return async ({ model, messages, tools, signal }) => {
     if (/[:-]cloud(?:$|[-:])/i.test(model)) throw new Error('Agent missions require a locally installed model');
     const response = await fetchImpl(`${ollamaUrl}/api/chat`, {
       method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, tools, stream: false, ...(keepAlive === undefined ? {} : { keep_alive: keepAlive }), options: { num_ctx: numCtx } }),
+      body: JSON.stringify({ model, messages, tools, stream: false, think, ...(keepAlive === undefined ? {} : { keep_alive: keepAlive }), options: { num_ctx: numCtx } }),
     });
     if (!response.ok) {
       const detail = typeof response.text === 'function' ? (await response.text().catch(() => '')).slice(0, 400) : '';
