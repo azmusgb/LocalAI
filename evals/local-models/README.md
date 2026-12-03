@@ -134,3 +134,8 @@ the switch, and `mimo-v2.6:9b-q4_K_M` only if a background review job wants it. 
 - No GPU coordination: `keep_alive` 30 minutes and no limit on loaded models, so a large model next to others
   ran the PC out of RAM (free RAM fell to 1 MiB in the paired run).
 - The default model is set in five places, and model choice prefers `-32k` tags by name.
+
+
+### Automatic engineering model preference
+
+The optional application environment setting `LOCALAI_MODEL_WEIGHT_BUDGET_BYTES` (positive integer bytes, default 4.5 GiB) is a conservative **weights-only ranking heuristic** for engineering missions, not a measured GPU capacity. It leaves headroom on the current 6 GiB node; configure an appropriate value in the application service environment for other hardware. Unknown weight sizes remain unknown. Runtime context length and GPU share, when available, describe the currently loaded model only. Explicitly selected installed worker models remain eligible even beyond the automatic preference; the production default is not changed by this policy.

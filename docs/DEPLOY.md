@@ -481,8 +481,3 @@ The image's Node must support `node:sqlite` (22.13 or newer); step 6 checks this
 Each SQLite deploy backs up the database separately from the code snapshot. Storage workers run in throwaway
 containers with `--network none`, mounting the data volume explicitly. Details, the JSON rollback boundary
 and the Docker Desktop stopped-container case are in [Storage](STORAGE.md).
-
-
-### Automatic engineering model preference
-
-The optional application environment setting `LOCALAI_MODEL_WEIGHT_BUDGET_BYTES` (positive integer bytes, default 4.5 GiB) is a conservative **weights-only ranking heuristic** for engineering missions, not a measured GPU capacity. It leaves headroom on the current 6 GiB node; configure an appropriate value in the application service environment for other hardware. Unknown weight sizes remain unknown. Runtime context length and GPU share, when available, describe the currently loaded model only. Explicitly selected installed worker models remain eligible even beyond the automatic preference; the production default is not changed by this policy.
