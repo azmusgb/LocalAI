@@ -12,7 +12,7 @@ const ACTIVITY_ICON = {chat:'compose',conversation:'compose',research:'globe',im
 const phaseLabels = {idle:'Idle',routing:'Routing',sending:'Preparing',streaming:'Responding',searching:'Researching',generating:'Generating',done:'Complete',error:'Needs attention'};
 
 function esc(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const api=async(url,opt={})=>{const r=await fetch(url,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j.error||`HTTP ${r.status}`);return j};
+const api=async(url,opt={})=>{const r=await fetch(url,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j?.error||`HTTP ${r.status}`);return j};
 const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 // Platform phrases come from the kit (/ui/needs.js, loaded before this module) and are never typed here (appliance-ui
 // DESIGN.md, Words). The kit's nothing-waiting line has no key: renderList([]) draws it. A kit that didn't load gives
@@ -175,7 +175,7 @@ function renderSources(meta,sources=[]){
 }
 function recentConversationContext(){return state.messages.slice(-4).map(m=>`${m.role.toUpperCase()}: ${String(m.content||'').slice(0,5000)}`).join('\n\n')}
 async function resolveIntentRequest(text,mode='auto'){
-  try{return await post('/api/route',{text,mode,messages:state.messages.slice(-12).map(({role,content})=>({role,content}))})}catch{}
+  try{const r=await post('/api/route',{text,mode,messages:state.messages.slice(-12).map(({role,content})=>({role,content}))});if(typeof r?.intent==='string'&&r.intent)return r}catch{}
   return localRoute(text,mode);
 }
 function engineeringRequestWithContext(text,route){
@@ -574,10 +574,10 @@ function renderLibrary(){
   let items=state.library;const query=state.librarySearch.toLowerCase();if(state.libraryKind==='pinned')items=items.filter(x=>x.pinned);else if(state.libraryKind!=='all')items=items.filter(x=>x.kind===state.libraryKind);if(query)items=items.filter(x=>`${x.title} ${x.summary} ${x.kind}`.toLowerCase().includes(query));
   {const n=state.library.length;$('librarySearch').placeholder=n?`Search ${n} thing${n===1?'':'s'} you kept…`:'Search what you kept…'}   // the count lives in the search box (F3)
   const sig=`${state.library.length}#`+items.map(x=>`${x.id}:${x.pinned}`).join('|');/* the count: taking out the last item must redraw the empty state */if(sig===state.lastLibrarySignature&&$('libraryGrid').children.length)return;state.lastLibrarySignature=sig;$('libraryGrid').innerHTML=items.length?[...items.filter(x=>x.kind!=='image').map(artifactRow),...items.filter(x=>x.kind==='image').map(artifactCard)].join(''):`<div class="empty-state">${state.library.length?'Nothing matches that search or filter.':'What you keep appears here. Tap ☆ Keep on a chat to keep it here; images you make arrive by themselves.'}</div>`;
-  qsa('.pin-artifact').forEach(b=>b.addEventListener('click',async e=>{const card=e.target.closest('[data-artifact]'),item=state.library.find(x=>x.id===card.dataset.artifact);if(!item)return;await post('/api/library/update',{id:item.id,pinned:!item.pinned});state.lastLibrarySignature='';await Promise.all([loadLibrary(),loadWorkspace()]);}));
+  qsa('.pin-artifact').forEach(b=>b.addEventListener('click',async e=>{const card=e.target.closest('[data-artifact]'),item=state.library.find(x=>x.id===card.dataset.artifact);if(!item)return;b.disabled=true;try{await post('/api/library/update',{id:item.id,pinned:!item.pinned});state.lastLibrarySignature='';await Promise.all([loadLibrary(),loadWorkspace()])}catch(err){toast(`Couldn't change pin. ${err.message||err}`)}finally{b.disabled=false}}));
   qsa('.delete-artifact').forEach(b=>b.addEventListener('click',async e=>{const id=e.target.closest('[data-artifact]').dataset.artifact,it=state.library.find(x=>x.id===id),chat=['conversation','research'].includes(it?.kind);const reload=()=>{state.lastLibrarySignature='';return Promise.all([loadLibrary(),loadWorkspace(),loadActivity()])};
   // A kept chat leaves Library but stays in Work (so it asks); anything else is deleted at once, with Undo in the toast.
-  if(chat){if(!(await LocalAIUI.ask({title:`Take "${it?.title||'this chat'}" out of Library?`,effect:"It stays in Work, and you can keep it again there.",confirmLabel:'Take out'})).ok)return;await post('/api/library/delete',{id});await reload();return}
+  if(chat){if(!(await LocalAIUI.ask({title:`Take "${it?.title||'this chat'}" out of Library?`,effect:"It stays in Work, and you can keep it again there.",confirmLabel:'Take out'})).ok)return;b.disabled=true;try{await post('/api/library/delete',{id});await reload()}catch(err){toast(`Couldn't take out of Library. ${err.message||err}`)}finally{b.disabled=false}return}
   if(await LocalAIUI.deleteItems([{kind:'library',id}],{onUndo:reload}))await reload();}));
 }
 async function loadLibrary(){try{await LocalAIUI.loadInto($('libraryGrid'),()=>LocalAIUI.fetchJson('/api/library',{cache:'no-store'}),{what:'what you kept',empty:'What you keep appears here. Tap ☆ Keep on a chat to keep it here; images you make arrive by themselves.',render:(c,j)=>{state.library=j.items||[];if(c.querySelector(':scope > .state-error,:scope > .state-loading')){c.innerHTML='';state.lastLibrarySignature=''}renderLibrary();return true}})}catch{/* the grid shows the error and a Retry */}}
