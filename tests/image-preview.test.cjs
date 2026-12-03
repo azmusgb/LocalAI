@@ -26,6 +26,7 @@ function fakeComfy() {
       res.setHeader('Content-Type', 'application/json');
       const node = /^\/object_info\/(\w+)$/.exec(req.url)?.[1];
       if (node) return res.end(JSON.stringify(lists[node] ? { [node]: { input: { required: { [inputOf[node]]: [lists[node]] } } } } : {}));
+      if (req.url === '/queue') return res.end(JSON.stringify({ queue_running: [], queue_pending: [] }));
       if (req.url === '/prompt' && req.method === 'POST') {
         graphs.push(JSON.parse(body).prompt);
         return res.end(JSON.stringify({ prompt_id: `p${graphs.length}` }));
