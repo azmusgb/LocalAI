@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { addAxe } from './axe-helper.mjs';
 
-const { spawnAppServer } = createRequire(import.meta.url)('./spawn-server.cjs');
+const { spawnAppServer, stopChild, removeTree } = createRequire(import.meta.url)('./spawn-server.cjs');
 const axePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'vendor', 'axe.min.js');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const shots = process.env.SHOTS || '';
@@ -22,30 +22,32 @@ const axe = async (page, sel) => { await addAxe(page, axePath); return page.eval
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-research-ui-'));
 const off = 'http://127.0.0.1:9';
-const { child, ready } = spawnAppServer({ env: { DATA_DIR: dataDir, WORKSPACE_ROOT: dataDir, SEARXNG_URL: off, COMFY_URL: off, N8N_URL: off, PROXY_URL: off, GRIDCRAFT_URL: off, MAC_AI_HOME_URL: off, MAC_DSH_URL: off, LOCALAI_WORKSHOP_URL: off } });
-const base = await ready;
-const browser = await chromium.launch();
-
-const measure = (o = {}) => ({ noData: false, value: 0.5, num: 3, den: 6, unit: 'documents that needed no model call', note: 'stored documents minus model calls made', ...o });
-const GOOD = {
-  enabled: true, paused: false, running: false, fetchesToday: 4, dailyFetches: 24, lastTickAt: '2026-11-20T09:30:00.000Z', lastTickSkipped: '',
-  sources: { active: 3, paused: 1, quarantined: 0, retired: 2 }, error: '', unreadable: false,
-  budget: { unreadable: false, caps: [
-    { name: 'day.calls', limit: 20, used: 7, resetsAt: '2026-11-21T00:00:00.000Z' },
-    { name: 'day.chars', limit: 100000, used: 0, resetsAt: '2026-11-21T00:00:00.000Z' },
-    { name: 'tier2.day.calls', limit: 0, used: 0, resetsAt: '2026-11-21T00:00:00.000Z' }] },
-  reader: { enabled: true, unreadable: false, running: false, cursor: 41, lastTickAt: '2026-11-20T09:31:00.000Z', last: { code: 'no_finding', reason: 'nothing relevant, or the quote was not in the document', at: '2026-11-20T09:31:00.000Z', documentId: 'doc-1' }, counts: { read: 12, findings: 2, notRelevant: 7, quoteRejected: 2, unparsable: 1, tooThin: 4, sourceInactive: 3, outOfScope: 1, failed: 0 }, dailyFindings: 10, recent: [{ documentId: 'doc-1', title: 'ESP-IDF v5.5 released', outcome: 'no_finding', why: 'not_relevant', at: '2026-11-20T09:31:00.000Z' }] },
-  measures: { unreadable: false, measures: {
-    costPerValidatedImprovement: { noData: true, value: null, num: 0, den: 0, unit: 'model calls per validated finding', note: 'all model spend divided by validated findings' },
-    modelCallsAvoided: measure(),
-    defectDetection: { noData: true, value: null, num: 0, den: 0, unit: '', note: 'not measured: the system does not yet record confirmed defects to compare its checks against' },
-    recommendationPrecision: measure({ value: 0, num: 0, den: 4, unit: 'validated of findings with a verdict', note: '' }),
-    regressionEscapes: { noData: true, value: null, num: 0, den: 0, unit: '', note: 'not measured: the system does not yet record reverts or fixes of shipped changes' },
-    investigationEfficiency: measure({ value: 2.5, num: 5, den: 2, unit: 'model calls per decided finding', note: 'decided means kept, dismissed or promoted' }) } },
-};
-const variant = patch => ({ ...GOOD, ...patch });
-
+let child, browser;
 try {
+  const app = spawnAppServer({ env: { DATA_DIR: dataDir, WORKSPACE_ROOT: dataDir, SEARXNG_URL: off, COMFY_URL: off, N8N_URL: off, PROXY_URL: off, GRIDCRAFT_URL: off, MAC_AI_HOME_URL: off, MAC_DSH_URL: off, LOCALAI_WORKSHOP_URL: off } });
+  child = app.child;
+  const base = await app.ready;
+  browser = await chromium.launch();
+
+  const measure = (o = {}) => ({ noData: false, value: 0.5, num: 3, den: 6, unit: 'documents that needed no model call', note: 'stored documents minus model calls made', ...o });
+  const GOOD = {
+    enabled: true, paused: false, running: false, fetchesToday: 4, dailyFetches: 24, lastTickAt: '2026-11-20T09:30:00.000Z', lastTickSkipped: '',
+    sources: { active: 3, paused: 1, quarantined: 0, retired: 2 }, error: '', unreadable: false,
+    budget: { unreadable: false, caps: [
+      { name: 'day.calls', limit: 20, used: 7, resetsAt: '2026-11-21T00:00:00.000Z' },
+      { name: 'day.chars', limit: 100000, used: 0, resetsAt: '2026-11-21T00:00:00.000Z' },
+      { name: 'tier2.day.calls', limit: 0, used: 0, resetsAt: '2026-11-21T00:00:00.000Z' }] },
+    reader: { enabled: true, unreadable: false, running: false, cursor: 41, lastTickAt: '2026-11-20T09:31:00.000Z', last: { code: 'no_finding', reason: 'nothing relevant, or the quote was not in the document', at: '2026-11-20T09:31:00.000Z', documentId: 'doc-1' }, counts: { read: 12, findings: 2, notRelevant: 7, quoteRejected: 2, unparsable: 1, tooThin: 4, sourceInactive: 3, outOfScope: 1, failed: 0 }, dailyFindings: 10, recent: [{ documentId: 'doc-1', title: 'ESP-IDF v5.5 released', outcome: 'no_finding', why: 'not_relevant', at: '2026-11-20T09:31:00.000Z' }] },
+    measures: { unreadable: false, measures: {
+      costPerValidatedImprovement: { noData: true, value: null, num: 0, den: 0, unit: 'model calls per validated finding', note: 'all model spend divided by validated findings' },
+      modelCallsAvoided: measure(),
+      defectDetection: { noData: true, value: null, num: 0, den: 0, unit: '', note: 'not measured: the system does not yet record confirmed defects to compare its checks against' },
+      recommendationPrecision: measure({ value: 0, num: 0, den: 4, unit: 'validated of findings with a verdict', note: '' }),
+      regressionEscapes: { noData: true, value: null, num: 0, den: 0, unit: '', note: 'not measured: the system does not yet record reverts or fixes of shipped changes' },
+      investigationEfficiency: measure({ value: 2.5, num: 5, den: 2, unit: 'model calls per decided finding', note: 'decided means kept, dismissed or promoted' }) } },
+  };
+  const variant = patch => ({ ...GOOD, ...patch });
+
   for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 900 }]]) {
     const page = await browser.newPage({ serviceWorkers: 'block', viewport, colorScheme: process.env.DARK ? 'dark' : 'light' });
     const errors = [], writes = [];
@@ -143,8 +145,11 @@ try {
     await page.close();
   }
 } finally {
-  await browser.close();
-  child.kill();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  try {
+    await browser?.close();
+  } finally {
+    await stopChild(child);
+    removeTree(dataDir);
+  }
 }
 if (failed) { console.log(`${failed} failed`); process.exit(1); }
