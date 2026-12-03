@@ -281,3 +281,82 @@ test('cancellation during reasoning aborts upstream immediately and records canc
   assert.equal(env.runLedger.list({ all: true })[0].status, 'cancelled');
   assert.equal(env.tracked.at(-1)[0], 'release');
 });
+
+test('GPU wait longer than idleMs does not trigger premature stall and still enforces total timeout', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-gpu-wait-'));
+  const storage = new Storage({ dataDir: dir });
+  const runLedger = new RunLedger({ storage });
+  const coordinator = createCoordinator({
+    modelRouter,
+    routingSetting: () => ({ cloud: false }),
+    localModel: 'qwen3.5:4b-q4_K_M',
+    env: {},
+    cloudModels: { keys: () => ({}), parked: () => ({}), chat: async () => null }
+  });
+  const modelFetch = async (_u, opts) => ndjsonStream([
+    { message: { role: 'assistant', content: 'After GPU' } },
+    { done: true, eval_count: 2, eval_duration: 1000000 }
+  ], { signal: opts.signal });
+  const sanitizeMessages = list => (Array.isArray(list) ? list : []).map(m => ({ role: m.role, content: m.content }));
+  const { createChatExecution } = createRuns({ MODEL: 'qwen3.5:4b-q4_K_M', cleanRunId: () => null, projectStore: () => [], runLedger, sanitizeMessages, titleFromText: s => s });
+  const json = (res, code, body) => { if (!res.destroyed && !res.headersSent) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); } };
+  const readBody = req => new Promise((resolve, reject) => { let raw = ''; req.on('data', c => raw += c); req.on('end', () => { try { resolve(JSON.parse(raw || '{}')); } catch (e) { reject(e); } }); });
+  let tracked = 0;
+  const chat = createChat({
+    ANSWER_RESERVE: 512,
+    CHAT_MODEL_TIMEOUT_MS: 80,
+    CHAT_TOTAL_TIMEOUT_MS: 450,
+    REASONING_HEARTBEAT_MS: 50,
+    THINKING_SETTINGS: null,
+    MODEL: 'qwen3.5:4b-q4_K_M',
+    OLLAMA_URL: 'http://ollama.test',
+    coordinator,
+    TEXT_KEEP_ALIVE: '30m',
+    TEXT_NUM_CTX: 8192,
+    aboutApplianceBlock: () => '',
+    accessAddresses: () => [],
+    activeRunControllers: new Map(),
+    capabilityPrompt: () => '',
+    createChatExecution,
+    fitMessages,
+    getCapabilitiesSnapshot: async () => ({}),
+    isAboutLocalAi: () => false,
+    json,
+    keepLongAnswer: () => {},
+    modelFetch,
+    modelFetchWithTimeout: (u, o) => modelFetch(u, o),
+    projectNotes: () => [],
+    projectStore: () => [],
+    readBody,
+    recordActivity: () => {},
+    recordTurnArtifact: () => null,
+    runLedger,
+    sanitizeMessages,
+    searxSearch: async () => [],
+    selfChange: { isSelfChange: () => false },
+    storageError: (res, e, code) => json(res, code, { error: e.message }),
+    trackModelUsage: () => { tracked++; return () => { tracked--; }; },
+    waitForGpu: async ({ signal }) => {
+      await sleep(160);
+      signal?.throwIfAborted?.();
+    },
+    voiceFacts: () => '',
+    voiceTimeZone: () => 'UTC',
+    factSuggestions: { afterChat: () => {} }
+  });
+  const server = http.createServer((req, res) => chat.apiChatStream(req, res, 'host'));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => { server.closeAllConnections(); await new Promise(r => server.close(r)); storage.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const res = await fetch(`${base}/api/chat/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'Wait for ComfyUI' }] })
+  });
+  assert.equal(res.status, 200);
+  const events = parseSse(await res.text());
+  assert.equal(events.filter(e => e.event === 'token').map(e => e.data.text).join(''), 'After GPU');
+  assert.equal(tracked, 0);
+});

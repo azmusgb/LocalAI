@@ -435,8 +435,11 @@ function createChat(ctx) {
         full = cloud.content;
         send('token', { text: full });
       } else {
+        if (typeof waitForGpu === 'function') {
+          clearTimeout(idleTimer);
+          await waitForGpu({ signal: controller.signal, timeoutMs: totalLimitMs });
+        }
         armIdle();
-        if (typeof waitForGpu === 'function') await waitForGpu({ signal: controller.signal, timeoutMs: totalLimitMs });
         const think = resolveThinkOption(body, prep.model);
         releaseUsage = typeof trackModelUsage === 'function' ? trackModelUsage(prep.model) : () => {};
         // modelFetch: no 300 s limit on Ollama's first byte while it reads a long prompt behind other work.

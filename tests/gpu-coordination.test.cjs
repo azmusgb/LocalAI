@@ -268,3 +268,17 @@ test('journal localTurn acquires and releases modelUsageTracker and waits on GPU
   assert.deepEqual(events, [['fetch', ['qwen3:4b-instruct-32k']]]);
   assert.equal(tracker.activeCount(), 0);
 });
+
+test('waitIfGpuReserved aborts cleanly without leaking waiter or tracking state', async () => {
+  const tracker = createModelUsageTracker();
+  const reservation = tracker.tryReserveGpu();
+  assert.equal(reservation.ok, true);
+  const ac = new AbortController();
+  const waitP = tracker.waitIfGpuReserved({ signal: ac.signal, timeoutMs: 5000 });
+  ac.abort(new Error('Client disconnected'));
+  await assert.rejects(waitP, /Client disconnected/);
+  reservation.release();
+  await tracker.waitIfGpuReserved({ timeoutMs: 50 });
+  assert.equal(tracker.isGpuReserved(), false);
+  assert.equal(tracker.activeCount(), 0);
+});

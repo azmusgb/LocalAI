@@ -472,10 +472,10 @@ async function checkExternalGpuBusy() {
       };
     }
   } catch (e) {
-    // Only unreachable network/connection errors mean Ollama is down; HTTP errors are caught above.
+    // Only unreachable network/connection errors mean Ollama is down; HTTP errors and timeouts fail closed.
     const code = e?.code || e?.cause?.code || '';
-    if (code && !['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN'].includes(code)) {
-      return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: `Could not confirm Ollama GPU ownership (${e.message || code}); deferring unload.` };
+    if (!['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'EAI_AGAIN'].includes(code)) {
+      return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: `Could not confirm Ollama GPU ownership (${e?.message || code || 'error'}); deferring unload.` };
     }
   }
   return { busy: false };
