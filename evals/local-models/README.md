@@ -126,9 +126,11 @@ the switch, and `mimo-v2.6:9b-q4_K_M` only if a background review job wants it. 
 ### LocalAI defects to fix before any default changes
 
 - No `think` is sent on LocalAI's Ollama calls, so reasoning models (MiMo) spend the whole budget thinking: 3 of 3
-  agent-loop tasks timed out.
-- qwen3.5's tool calls can come back malformed (Ollama HTTP 500, "XML syntax error"), and the agent loop fails the
-  whole request instead of retrying or answering without the tool.
+  agent-loop tasks timed out. Fixed for the agent loop by PR #665 (MiMo then finished all three in under 3 minutes);
+  chat's own calls are on the `phase2/localai-compute-hardening` branch.
+- Seen once, not reproduced: a malformed qwen3.5 tool call (Ollama HTTP 500, "XML syntax error") failed one agent
+  request. It did not recur in 12 later runs (6 with reasoning on, 6 off), so there is no fix for it; if it recurs,
+  the agent loop fails that request with Ollama's error rather than retrying.
 - No GPU coordination: `keep_alive` 30 minutes and no limit on loaded models, so a large model next to others
   ran the PC out of RAM (free RAM fell to 1 MiB in the paired run).
 - The default model is set in five places, and model choice prefers `-32k` tags by name.
