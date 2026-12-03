@@ -43,7 +43,6 @@ function summarizeExternal({
   comfyQueue = null,
   comfyError = null,
   internalActiveModels = [],
-  localLoadedModels = [],
   internalImageActive = null
 } = {}) {
   const internalActiveSet = new Set((Array.isArray(internalActiveModels) ? internalActiveModels : []).map(m => String(m || '').trim()).filter(Boolean));
