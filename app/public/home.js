@@ -93,9 +93,7 @@ function openSheet(){const d=sheet();if(d.open){paintModes();paintOptions();retu
 // ---- Needs you and Recent ----
 // The runs module opens the run on top of Home, so Back returns here.
 const openRun=it=>root.LocalAIRuns?root.LocalAIRuns.show(it.id):root.LocalAIRouter?.go('#run/'+encodeURIComponent(it.id));
-// Needs you is drawn by the kit (ApplianceNeeds.renderList, the same rows as Pi Hub's). Each entry is {tone, item, go?, data?}:
-// the kit item {id, source, tone, title, detail, link}, what a click runs (the row is a link; Local AI routes it, see bindNeeds),
-// and data-* for the row. `#…` links are Local AI's own pages; hub:<path> is Pi Hub's, resolved below, and leaves the app.
+// Needs you uses ApplianceNeeds.renderList entries {tone, item, go?, data?}; `#…` routes locally, `hub:<path>` opens Pi Hub.
 const need=(tone,id,title,detail,link,go,data={})=>({tone,item:{id,source:'Local AI',tone,title,detail,link},go,data});
 const attentionRow=a=>need('bad','attn:'+(a.view||'status')+':'+a.title,a.title,a.detail,'#'+(a.view||'status'),()=>root.LocalAIRouter.open(a.view||'status'));
 // One of Pi Hub's items (needs-you.js hubRows): the words every screen shows; it opens on Pi Hub, or here for Local AI's
@@ -121,9 +119,7 @@ function inShell(ul){
   const act=a.querySelector('.ui-need__action');if(act){const t=act.textContent.replace(/\s*↗$/,'');if(t)act.textContent=t;else act.remove()}
  }
 }
-// A pending approval that is not itself a run: open its run when one exists, else decide it here in the approval sheet
-// (one queue, D8). After a decision Needs you reloads and focus moves to the next approval, or the one before, or the next
-// thing on Home.
+// Pending approval without a run: decide inline in approvalSheet (D8), then reload Needs you and restore focus.
 function approvalRow(a,run){
  return need('attention','approval:'+a.id,String(a.title||'').replace(/\s+chg-\d+-[0-9a-f]+$/,'')||'Approval needed',a.detail||'Waiting for your decision',run?'#run/'+encodeURIComponent(run.id):'#home',()=>run?openRun(run):decideHere(a),{approvalId:a.id});
 }
@@ -141,9 +137,7 @@ const secureNudge=()=>{if(!onPlainHttp())return false;try{return localStorage.ge
 const secureRow=()=>need('attention','secure','Use the secure address on this device','Voice, notifications and adding Local AI to your Home Screen need it. Setup takes about a minute.','#status?secure=1',()=>root.LocalAIRouter.open('status?secure=1'));
 // Serious Signals promoted into the Backlog in the last day, waiting for a decision.
 const signalsRow=n=>need('attention','signals',`${n} new signal${n===1?'':'s'} in your backlog`,'Problems Local AI noticed. Start, defer or reject them.','#backlog',()=>root.LocalAIRouter.open('backlog'));
-// What asks for a decision, a fix or a setup step always shows, with Pi Hub's other items (the one list every screen
-// shows), bad first, then attention, then warn. Failures fill the list up to CAP rows, newest first, one row per goal
-// ("Failed ×5"); the rest are behind "See all N", which opens Work's Needs you filter.
+// Decision/setup/Pi Hub items always show (bad, attention, warn); failures fill up to CAP rows grouped by goal.
 const CAP=3;
 // A run (approval waiting, or failures) as a kit item: its card's title, then its badge and summary.
 function runEntry(it,tone,go,data={}){

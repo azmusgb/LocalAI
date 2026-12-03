@@ -104,6 +104,46 @@ await check('un-keep from Library: a chat is taken out (it stays in Work), and t
   await p.close();
 });
 
+await check('failed pin and un-keep preserve the item and report the error', async () => {
+  const p = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+  const pageErrors = [];
+  p.on('pageerror', e => pageErrors.push(e.message));
+  const lib = [{ id: 'failure', kind: 'conversation', title: 'Keep this', summary: 'A saved answer.', createdAt: at, kept: true, pinned: false }];
+  await p.route('**/api/library', r => r.fulfill({ json: { items: lib } }));
+  await p.route('**/api/library/update', r => r.fulfill({ status: 503, json: { error: 'Pin not saved' } }));
+  await p.route('**/api/library/delete', r => r.fulfill({ status: 403, json: { error: 'Removal refused' } }));
+  try {
+    await p.goto(base + '/#library', { waitUntil: 'domcontentloaded' });
+    await p.waitForFunction(() => typeof window.showView === 'function');
+    await p.evaluate(() => window.showView('library'));
+    const item = p.locator('[data-artifact="failure"]'), pin = item.locator('.pin-artifact');
+    await pin.click();
+    await p.waitForFunction(() => document.getElementById('toast')?.textContent.includes('Pin not saved'));
+    assert.equal(await pin.getAttribute('title'), 'Pin');
+    assert.equal(await pin.isEnabled(), true);
+    await item.locator('.delete-artifact').click();
+    await p.locator('dialog.ask-sheet[open]').getByRole('button', { name: 'Take out' }).click();
+    await p.waitForFunction(() => document.getElementById('toast')?.textContent.includes('Removal refused'));
+    assert.equal(await item.count(), 1);
+    assert.equal(await item.locator('.delete-artifact').isEnabled(), true);
+    assert.deepEqual(pageErrors, []);
+  } finally { await p.close(); }
+});
+
+await check('malformed successful routing responses use the existing local fallback', async () => {
+  const p = await browser.newPage({ serviceWorkers: 'block' });
+  try {
+    await p.route('**/api/route', r => r.fulfill({ status: 200, contentType: 'text/plain', body: 'not JSON' }));
+    await p.goto(base + '/#home', { waitUntil: 'domcontentloaded' });
+    await p.waitForFunction(() => typeof window.LocalAILegacy?.resolveIntentRequest === 'function');
+    const route = () => p.evaluate(() => window.LocalAILegacy.resolveIntentRequest('Create a photo of a tree', 'auto'));
+    assert.equal((await route()).intent, 'create');
+    await p.unroute('**/api/route');
+    await p.route('**/api/route', r => r.fulfill({ json: { unexpected: true } }));
+    assert.equal((await route()).intent, 'create');
+  } finally { await p.close(); }
+});
+
 await check('no script errors', async () => assert.deepEqual(errors, []));
 await browser.close();
 if (failures.length) { console.error('\nLibrary failures:\n' + failures.map(x => ' - ' + x).join('\n')); process.exit(1); }

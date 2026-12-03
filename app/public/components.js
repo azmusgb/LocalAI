@@ -1,5 +1,6 @@
 // Shared front-end components. One object, window.LocalAIUI, that later tasks extend (ask, runCard, registerRunBody).
 (function(){
+  const byId=id=>document.getElementById(id),qs=(r,s)=>r.querySelector(s),on=(n,e,f,o)=>n.addEventListener(e,f,o),ce=(t,c,txt)=>{const n=document.createElement(t);if(c)n.className=c;if(txt!==undefined)n.textContent=txt;return n};
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   // JSON in, JSON out: rejects on a non-2xx or non-JSON reply with the server's own `error` text (.signIn: refused for sign-in).
   async function fetchJson(url,opt){
@@ -22,7 +23,7 @@
       clearTimeout(timer);
       const S=err?.signIn&&window.LocalAISignIn;
       container.innerHTML=S?S.state():`<div class="state-error empty-state" role="alert"><div class="empty-state__title">Couldn't load ${esc(what)}.</div><div>${esc(err?.message||String(err))}</div><button type="button" class="btn-outline">Retry</button></div>`;
-      S||container.querySelector('.state-error button').addEventListener('click',()=>{loadInto(container,load,{render,empty,what}).catch(()=>{})});
+      S||on(qs(container,'.state-error button'),'click',()=>{loadInto(container,load,{render,empty,what}).catch(()=>{})});
       throw err;
     });
   }
@@ -30,16 +31,16 @@
   // sources line. tone: ok|warn|bad|unknown. A readout of '—' with no unit is the "can't say" state, never a stale count.
   // Only what is passed changes: a readout update leaves the lamp alone, and the other way round.
   function plate(id,{lamp,readout,unit}={}){
-    const el=document.getElementById(id);if(!el)return;
-    const chip=el.querySelector('[data-plate-lamp]');
+    const el=byId(id);if(!el)return;
+    const chip=qs(el,'[data-plate-lamp]');
     if(chip&&lamp!==undefined){chip.hidden=!lamp;if(lamp){chip.className=`ui-chip ui-chip--${lamp[0]}`;chip.textContent=lamp[1]}}
-    const r=el.querySelector('.ui-readout');
-    if(r&&readout!==undefined){r.textContent=String(readout);if(unit){const u=document.createElement('span');u.className='ui-readout__unit';u.textContent=` ${unit}`;r.append(u)}}
+    const r=qs(el,'.ui-readout');
+    if(r&&readout!==undefined){r.textContent=String(readout);if(unit)r.append(ce('span','ui-readout__unit',` ${unit}`))}
     el.setAttribute('aria-busy','false');
   }
   const SOURCE_WORD={ok:'Answering',warn:'Updating',bad:'Not answering'};
   function sources(id,name,tone,when=''){
-    const el=document.getElementById(id);if(!el)return;
+    const el=byId(id);if(!el)return;
     el.innerHTML=`${el.hasAttribute('data-part')?'':'Sources: '}${esc(name)}: <span class="ui-chip ui-chip--${SOURCE_WORD[tone]?tone:'unknown'}">${SOURCE_WORD[tone]||'Not read yet'}</span>${when?` ${esc(when)}`:''}`;
   }
   // A failed refresh (DESIGN: stale), in the kit's words. since: last good read (Date), true (none yet) or null (clear).
@@ -47,7 +48,7 @@
   // A fixed time, never a running age (the region would be announced again each minute); another day's adds the day.
   const clockOf=d=>(d.toDateString()===new Date().toDateString()?'':d.toLocaleDateString([],{weekday:'short'})+' ')+d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
   function staleNotice(id,{name="Local AI's run list",what='runs',missing='',since=null}={}){
-    const el=document.getElementById(id);if(!el)return;
+    const el=byId(id);if(!el)return;
     const K=window.ApplianceNeeds,down=(K?.PHRASES?.source_down||"{name} isn't answering").replace('{name}',name);
     const text=!since?'':since instanceof Date?`${down}. Showing ${what} from ${clockOf(since)}.`:`${down}, so ${missing} may be incomplete.`;
     if(el.textContent!==text)el.textContent=text;el.hidden=!text;
@@ -58,7 +59,7 @@
   let askSeq=0;
   function ask(o={}){
     const opener=document.activeElement,id='askSheet'+(++askSeq);
-    const d=document.createElement('dialog');d.className='ask-sheet ask-sheet--'+(o.tone||'default');
+    const d=ce('dialog','ask-sheet ask-sheet--'+(o.tone||'default'));
     d.setAttribute('aria-labelledby',id+'t');if(o.effect)d.setAttribute('aria-describedby',id+'d');
     // Each field is one entry here so a later option (a select, say) is one more case, not a rewrite.
     const fields=[];
@@ -66,20 +67,20 @@
     else if(o.input)fields.push({name:'value',label:o.input.label||'',type:o.input.type||'text',placeholder:o.input.placeholder||'',required:!o.typed});
     if(o.typed)fields.push({name:'typed',label:`Type ${o.typed} to confirm`,type:'text',placeholder:o.typed,required:true,exact:o.typed});
     d.innerHTML=`<form method="dialog" class="ask-sheet__form" novalidate><h2 class="ask-sheet__title" id="${id}t"></h2><p class="ask-sheet__effect" id="${id}d"></p>${fields.map((f,i)=>`<label class="ask-sheet__field" for="${id}f${i}"><span></span>${f.select?`<select id="${id}f${i}" name="${f.name}"></select>`:`<input id="${id}f${i}" name="${f.name}" autocomplete="off" autocapitalize="off" spellcheck="false">`}</label>`).join('')}<div class="ask-sheet__actions"><button type="button" class="btn-outline ask-sheet__cancel">Cancel</button><button type="submit" class="btn-primary ask-sheet__ok"></button></div></form>`;
-    d.querySelector('.ask-sheet__title').textContent=o.title||'';
-    const eff=d.querySelector('.ask-sheet__effect');if(o.effect)eff.textContent=o.effect;else eff.hidden=true;
-    const ok=d.querySelector('.ask-sheet__ok'),cancel=d.querySelector('.ask-sheet__cancel');ok.textContent=o.confirmLabel||'Confirm';
+    qs(d,'.ask-sheet__title').textContent=o.title||'';
+    const eff=qs(d,'.ask-sheet__effect');if(o.effect)eff.textContent=o.effect;else eff.hidden=true;
+    const ok=qs(d,'.ask-sheet__ok'),cancel=qs(d,'.ask-sheet__cancel');ok.textContent=o.confirmLabel||'Confirm';
     const inputs=[...d.querySelectorAll('input,select')];
     inputs.forEach((el,i)=>{const f=fields[i];el.previousElementSibling.textContent=f.label;
       if(f.select){f.select.forEach(op=>el.add(new Option(op.label,op.value)));el.value=f.initial}else{el.type=f.type;el.placeholder=f.placeholder}});
     const ready=()=>fields.every((f,i)=>f.exact?inputs[i].value===f.exact:!f.required||inputs[i].value.trim()!=='');
-    const sync=()=>{ok.disabled=!ready()};sync();inputs.forEach(el=>{el.addEventListener('input',sync);el.addEventListener('change',sync)});
+    const sync=()=>{ok.disabled=!ready()};sync();inputs.forEach(el=>{on(el,'input',sync);on(el,'change',sync)});
     return new Promise(resolve=>{
       let out={ok:false};
-      d.addEventListener('submit',e=>{e.preventDefault();if(ok.disabled)return;ok.disabled=true;cancel.disabled=true;out={ok:true};const v=fields.findIndex(f=>f.name==='value');if(v>=0)out.value=inputs[v].value.trim();d.close()});
-      cancel.addEventListener('click',()=>d.close());
-      d.addEventListener('click',e=>{if(e.target===d)d.close()});          // a click on the backdrop lands on the dialog itself
-      d.addEventListener('close',()=>{d.remove();if(opener&&opener.isConnected&&opener.focus)opener.focus();resolve(out)});
+      on(d,'submit',e=>{e.preventDefault();if(ok.disabled)return;ok.disabled=true;cancel.disabled=true;out={ok:true};const v=fields.findIndex(f=>f.name==='value');if(v>=0)out.value=inputs[v].value.trim();d.close()});
+      on(cancel,'click',()=>d.close());
+      on(d,'click',e=>{if(e.target===d)d.close()});          // a click on the backdrop lands on the dialog itself
+      on(d,'close',()=>{d.remove();opener?.isConnected&&opener.focus?.();resolve(out)});
       document.body.appendChild(d);d.showModal();(inputs[0]||cancel).focus();
     });
   }
@@ -113,18 +114,18 @@
   const ACTIVE=new Set(['queued','running','streaming','awaiting_approval']),LIVE_RUN=new Set(['queued','running','streaming']);
   function runPreview(p){
     if(!p)return null;
-    const box=document.createElement('div');box.className='run-card__preview run-card__preview--'+p.type;
+    const box=ce('div','run-card__preview run-card__preview--'+p.type);
     if(p.type==='image'){
-      if(p.src){const im=document.createElement('img');im.src=p.src;im.alt='';im.loading='lazy';box.appendChild(im)}
+      if(p.src){const im=ce('img');im.src=p.src;im.alt='';im.loading='lazy';box.appendChild(im)}
       else box.innerHTML=window.LocalAIKit?window.LocalAIKit.icon('image'):'';
-      if(p.count>1){const n=document.createElement('span');n.className='run-card__count';n.textContent=p.count+' images';box.appendChild(n)}
+      if(p.count>1)box.appendChild(ce('span','run-card__count',p.count+' images'));
     }else if(p.type==='diff'){
       const f=Array.isArray(p.files)?p.files:null;
       if(!f)box.textContent='Changes are being prepared';
       else{
         const a=f.reduce((n,x)=>n+(x.added||0),0),r=f.reduce((n,x)=>n+(x.removed||0),0);
         box.textContent=`${f.length} ${f.length===1?'file':'files'} · +${a} -${r}`;
-        if(f.length){const names=document.createElement('span');names.className='run-card__files';names.textContent=f.slice(0,2).map(x=>x.path).join(', ')+(f.length>2?` +${f.length-2} more`:'');box.appendChild(names)}
+        if(f.length)box.appendChild(ce('span','run-card__files',f.slice(0,2).map(x=>x.path).join(', ')+(f.length>2?` +${f.length-2} more`:'')));
       }
     }else if(p.text)box.textContent=p.text;else return null;
     return box;
@@ -133,39 +134,29 @@
   function runCard(item,{onOpen,rowOpen=false,stale=false}={}){
     item=item||{};
     const kit=window.LocalAIKit,c=item.card||{kind:'other',icon:'system',title:item.title||'Untitled run',summary:item.summary||'',badge:kit?kit.statusBadge(item.status):{label:'',tone:'neutral'},preview:null,action:{label:'Open'},approval:null};
-    const row=document.createElement('div');row.className='list-row run-card';row.dataset.runId=item.id||'';row.dataset.kind=c.kind||'';
+    const row=ce('div','list-row run-card');row.dataset.runId=item.id||'';row.dataset.kind=c.kind||'';
     const open=()=>{if(onOpen)onOpen(item)};
-    row.addEventListener('click',open);
-    const ico=document.createElement('span');ico.className='list-row__icon';ico.innerHTML=kit?kit.icon(c.icon||'system'):'';
-    const main=document.createElement('div');main.className='list-row__main run-card__main';
-    const title=document.createElement('div');title.className='list-row__title';title.textContent=c.title||'Untitled run';main.appendChild(title);
-    if(c.summary){const sub=document.createElement('div');sub.className='list-row__sub';sub.textContent=c.summary;main.appendChild(sub)}
-    if(c.route&&c.route.text){const rt=document.createElement('div');rt.className='list-row__sub';rt.textContent=c.route.text;main.appendChild(rt)}
+    on(row,'click',open);
+    const ico=ce('span','list-row__icon');ico.innerHTML=kit?kit.icon(c.icon||'system'):'';
+    const main=ce('div','list-row__main run-card__main'),title=ce('div','list-row__title',c.title||'Untitled run');main.appendChild(title);
+    if(c.summary)main.appendChild(ce('div','list-row__sub',c.summary));
+    if(c.route?.text)main.appendChild(ce('div','list-row__sub',c.route.text));
     // The summary shows once: a preview that repeats it (or extends a truncated copy of it) is dropped.
-    const plain=t=>String(t||'').replace(/(\.\.\.|…)\s*$/,'').replace(/\s+/g,' ').trim(),pt=plain(c.preview&&c.preview.text),sm=plain(c.summary),dup=pt&&sm&&(pt===sm||pt.startsWith(sm)||sm.startsWith(pt));
+    const plain=t=>String(t||'').replace(/(\.\.\.|…)\s*$/,'').replace(/\s+/g,' ').trim(),pt=plain(c.preview?.text),sm=plain(c.summary),dup=pt&&sm&&(pt===sm||pt.startsWith(sm)||sm.startsWith(pt));
     const pv=dup?null:runPreview(c.preview);if(pv)main.appendChild(pv);
     const unknown=stale&&LIVE_RUN.has(item.status);
-    if(ACTIVE.has(item.status)&&!unknown){const bar=document.createElement('div');bar.className='run-card__bar';bar.setAttribute('role','progressbar');bar.setAttribute('aria-label','Progress');bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');
-      const pct=Math.max(0,Math.min(100,Number(item.progress)||0));bar.setAttribute('aria-valuenow',String(pct));const fill=document.createElement('span');fill.style.setProperty('--progress',pct+'%');bar.appendChild(fill);main.appendChild(bar)}
-    const act=document.createElement('button');act.type='button';act.className='btn-primary run-card__action';act.textContent=(c.action&&c.action.label)||'Open';
-    act.addEventListener('click',e=>{e.stopPropagation();open()});main.appendChild(act);
-    const trail=document.createElement('div');trail.className='list-row__trail';
-    const b=document.createElement('span');b.className=unknown?'ui-chip ui-chip--unknown':'badge badge--'+((c.badge&&c.badge.tone)||'neutral');b.textContent=unknown?window.ApplianceNeeds?.WORDS?.state?.unknown||'Unknown':(c.badge&&c.badge.label)||'';trail.appendChild(b);
+    if(ACTIVE.has(item.status)&&!unknown){const bar=ce('div','run-card__bar');bar.setAttribute('role','progressbar');bar.setAttribute('aria-label','Progress');bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');
+      const pct=Math.max(0,Math.min(100,Number(item.progress)||0));bar.setAttribute('aria-valuenow',String(pct));const fill=ce('span');fill.style.setProperty('--progress',pct+'%');bar.appendChild(fill);main.appendChild(bar)}
+    const act=ce('button','btn-primary run-card__action',(c.action&&c.action.label)||'Open');act.type='button';
+    on(act,'click',e=>{e.stopPropagation();open()});main.appendChild(act);
+    const trail=ce('div','list-row__trail'),b=ce('span',unknown?'ui-chip ui-chip--unknown':'badge badge--'+((c.badge&&c.badge.tone)||'neutral'),unknown?window.ApplianceNeeds?.WORDS?.state?.unknown||'Unknown':(c.badge&&c.badge.label)||'');trail.appendChild(b);
     row.append(ico,main,trail);
     // rowOpen: the whole row is the tap target, and the title is the one keyboard stop (a button whose ::after covers the row).
-    if(rowOpen){const btn=document.createElement('button');btn.type='button';btn.className='work-open';btn.textContent=title.textContent;title.textContent='';title.appendChild(btn);btn.addEventListener('click',e=>{e.stopPropagation();open()})}
+    if(rowOpen){const btn=ce('button','work-open',title.textContent);btn.type='button';title.textContent='';title.appendChild(btn);on(btn,'click',e=>{e.stopPropagation();open()})}
     return row;
   }
-  // A sheet that Back should close. sheetHistory(el, onClose) -> release(), where `el` is the sheet element.
-  // Call it as the sheet opens: it pushes a history entry (after any release()'s pending history.back() lands), so Back (popstate)
-  // calls onClose(el) and the person stays on the page.
-  // Call release() when the sheet closes any other way: it pops that entry again (no page change, hashchange never fires), and does
-  // nothing if the entry is no longer on top (the router replaces it when a link inside the sheet navigates). release() is idempotent,
-  // so onClose may call it, or the sheet's own close handler may.
-  // afterSheetPop(fn) runs fn once a release()'s history.back() has landed (at once if none is pending), so a second history move never overlaps it.
-  // Only a live sheet's entry counts (sheetLive): one that outlived its sheet (a reload, or Forward onto it) is stale. It sits on an entry with
-  // the same URL, so dropStaleSheet() steps back past it (and afterSheetPop waits for that too). Ids carry a per-load prefix, so a stale
-  // 'sheet1' from before a reload never matches a new sheet's id.
+  // History-backed modal stack: sheetHistory(el, onClose) -> release().
+  // Tracks live per-load sheet IDs so Back closes active sheets and dropStaleSheet steps past reload leftovers.
   let sheetSeq=0,popPending=false,popTimer=0,popWaiters=[];
   const sheetLoad=Date.now().toString(36),liveSheets=new Set();
   const popSettled=()=>{if(!popPending)return;popPending=false;clearTimeout(popTimer);popTimer=0;popWaiters.splice(0).forEach(fn=>fn())};
@@ -178,14 +169,11 @@
     const id='sheet'+sheetLoad+'-'+(++sheetSeq),here=()=>history.state&&history.state.localaiSheet===id;let live=true;
     liveSheets.add(id);
     const onPop=()=>{if(!live||here())return;live=false;liveSheets.delete(id);window.removeEventListener('popstate',onPop);try{if(typeof onClose==='function')onClose(el)}catch(e){console.error(e)}};
-    // A sheet opened while the last one's history.back() is still in flight pushes its entry only once that has landed:
-    // pushed at once, the late back() would step off the new entry and its popstate would close the new sheet.
+    // Wait for any in-flight release history.back() before pushing the new sheet entry.
     afterSheetPop(()=>{if(!live)return;try{history.pushState({...(history.state&&typeof history.state==='object'?history.state:{}),localaiSheet:id},'',location.href)}catch{}window.addEventListener('popstate',onPop)});
     return function release(){if(!live)return;live=false;liveSheets.delete(id);window.removeEventListener('popstate',onPop);if(here())popBack()};
   }
-  // showSheet(d, onClosed) -> release() (null if d is open): showModal() + sheetHistory for a reusable <dialog>; onClosed(reopened) runs once
-  // when this opening ends. The close event is queued, so after close-then-open in one task it arrives while the new opening shows:
-  // opening again settles the last opening itself (onClosed(true): leave focus alone), and a close event while d is open is ignored.
+  // showSheet(d, onClosed) -> release() (null if open): showModal() + sheetHistory; onClosed(reopened) runs once.
   const sheetOpenings=new WeakMap();
   function showSheet(d,onClosed){
     if(!d||d.open)return null;
@@ -212,11 +200,11 @@
   function hideToast(t){clearTimeout(t._hide);t._hide=0;t.classList.remove('show','whatsnew-toast');t.replaceChildren()}
   function toastTimer(t,ms){clearTimeout(t._hide);t._hide=ms>0?setTimeout(()=>{if(!t.matches(':hover')&&!t.contains(document.activeElement))hideToast(t)},ms):0}
   function toast(message,{ms=TOAST_MS}={}){
-    const t=document.getElementById('toast');if(!t)return null;
+    const t=byId('toast');if(!t)return null;
     if(!toastBound){toastBound=true;
       const pause=()=>{clearTimeout(t._hide);t._hide=0},resume=()=>{if(t.classList.contains('show')&&t._ms>0)toastTimer(t,t._ms)};
-      t.addEventListener('mouseenter',pause);t.addEventListener('focusin',pause);
-      t.addEventListener('mouseleave',resume);t.addEventListener('focusout',e=>{if(!t.contains(e.relatedTarget))resume()})}
+      on(t,'mouseenter',pause);on(t,'focusin',pause);
+      on(t,'mouseleave',resume);on(t,'focusout',e=>{if(!t.contains(e.relatedTarget))resume()})}
     t.classList.remove('whatsnew-toast');
     if(typeof message==='string')t.textContent=message;else t.replaceChildren(message);
     t._ms=ms;t.classList.add('show');toastTimer(t,ms);return t;
@@ -231,14 +219,14 @@
   function when(iso){const t=Date.parse(iso);if(!t)return '';const m=Math.round((Date.now()-t)/60000);if(m<1)return 'just now';if(m<60)return `${m} min ago`;const h=Math.round(m/60);if(h<24)return `${h} h ago`;return new Date(t).toLocaleDateString(undefined,{month:'short',day:'numeric'})}
   function approvalSheet(a){
     a=a||{};const opener=document.activeElement,title=cleanTitle(a.title);
-    document.getElementById('approvalSheet')?.remove();
-    const d=document.createElement('dialog');d.id='approvalSheet';d.className='ask-sheet approval-sheet';
+    byId('approvalSheet')?.remove();
+    const d=ce('dialog','ask-sheet approval-sheet');d.id='approvalSheet';
     d.setAttribute('aria-labelledby','approvalSheetTitle');d.setAttribute('aria-describedby','approvalSheetDetail');
     d.innerHTML=`<form method="dialog" class="ask-sheet__form"><h2 class="ask-sheet__title" id="approvalSheetTitle"></h2><p class="approval-sheet__meta"></p><div class="approval-sheet__detail" id="approvalSheetDetail"></div><p class="approval-sheet__error" role="alert" hidden></p><div class="ask-sheet__actions"><button type="button" class="btn-outline" data-decide="rejected"></button><button type="button" class="btn-primary" data-decide="approved"></button></div><button type="button" class="approval-sheet__later">Not now</button></form>`;
-    d.querySelector('h2').textContent=title;
-    d.querySelector('.approval-sheet__meta').textContent=[a.risk?`${human(a.risk)} risk`:'',a.kind?human(a.kind):'',when(a.createdAt)?`asked ${when(a.createdAt)}`:''].filter(Boolean).join(' · ');
-    d.querySelector('.approval-sheet__detail').textContent=a.detail||'No more detail was given. Approve lets it go ahead; Reject stops it and nothing changes.';
-    const ok=d.querySelector('[data-decide="approved"]'),no=d.querySelector('[data-decide="rejected"]'),err=d.querySelector('.approval-sheet__error');
+    qs(d,'h2').textContent=title;
+    qs(d,'.approval-sheet__meta').textContent=[a.risk?`${human(a.risk)} risk`:'',a.kind?human(a.kind):'',when(a.createdAt)?`asked ${when(a.createdAt)}`:''].filter(Boolean).join(' · ');
+    qs(d,'.approval-sheet__detail').textContent=a.detail||'No more detail was given. Approve lets it go ahead; Reject stops it and nothing changes.';
+    const ok=qs(d,'[data-decide="approved"]'),no=qs(d,'[data-decide="rejected"]'),err=qs(d,'.approval-sheet__error');
     ok.textContent='Approve';ok.setAttribute('aria-label',`Approve: ${title}`);no.textContent='Reject';no.setAttribute('aria-label',`Reject: ${title}`);
     return new Promise(resolve=>{
       let decided=null,release=null;
@@ -248,17 +236,17 @@
         catch(e){err.textContent=`Couldn't record that: ${e&&e.message||e}. Try again.`;err.hidden=false;ok.disabled=no.disabled=false;return}
         decided=decision;d.close();
       };
-      ok.addEventListener('click',()=>decide('approved'));no.addEventListener('click',()=>decide('rejected'));
-      d.querySelector('.approval-sheet__later').addEventListener('click',()=>d.close());
-      d.addEventListener('click',e=>{if(e.target===d)d.close()});
-      d.addEventListener('close',()=>{
+      on(ok,'click',()=>decide('approved'));on(no,'click',()=>decide('rejected'));
+      on(qs(d,'.approval-sheet__later'),'click',()=>d.close());
+      on(d,'click',e=>{if(e.target===d)d.close()});
+      on(d,'close',()=>{
         const r=release;release=null;if(r)r();d.remove();
         if(decided){toast(decided==='approved'?'Approved — Local AI will apply it':'Rejected — nothing will change');window.dispatchEvent(new CustomEvent('localai:approval-decided',{detail:{id:a.id,decision:decided}}))}
-        else if(opener&&opener.isConnected&&opener.focus)opener.focus();
+        else opener?.isConnected&&opener.focus?.();
         resolve(decided);
       });
       document.body.appendChild(d);d.showModal();release=sheetHistory(d,()=>{release=null;if(d.open)d.close()});
-      d.querySelector('h2').setAttribute('tabindex','-1');d.querySelector('h2').focus();
+      qs(d,'h2').setAttribute('tabindex','-1');qs(d,'h2').focus();
     });
   }
   // A container whose children are all run cards (Work's groups, Home's Recent, Runs) is a list of them; one that also
@@ -271,7 +259,7 @@
     if(m.target.dataset?.runList||[...m.removedNodes].some(n=>n.classList?.contains('run-card')))boxes.add(m.target);
     for(const n of m.addedNodes){if(n.nodeType!==1)continue;if(n.classList.contains('run-card'))boxes.add(m.target);else n.querySelectorAll('.run-card').forEach(c=>boxes.add(c.parentElement))}}
     boxes.forEach(markRunList)}).observe(document.documentElement,{subtree:true,childList:true});
-  window.LocalAIUI=Object.assign(window.LocalAIUI||{},{approvalSheet,plate,sources,staleNotice,toast,hideToast:()=>{const t=document.getElementById('toast');if(t)hideToast(t)},fetchJson,loadInto,ask,runCard,sheetHistory,showSheet,afterSheetPop,sheetLive,dropStaleSheet,registerRunBody,runBodyFor,runBodyUpdateFor});
+  window.LocalAIUI=Object.assign(window.LocalAIUI||{},{approvalSheet,plate,sources,staleNotice,toast,hideToast:()=>{const t=byId('toast');if(t)hideToast(t)},fetchJson,loadInto,ask,runCard,sheetHistory,showSheet,afterSheetPop,sheetLive,dropStaleSheet,registerRunBody,runBodyFor,runBodyUpdateFor});
 })();
 // Pull to refresh (touch only): on a list page that registered a refresh, a finger pulling down from the very top by
 // more than 64px refreshes the page once; a small status line says "Updating…", then "Updated just now".
