@@ -1,0 +1,1 @@
+tests/test_alerts.py fails. Fix the bug in the source so it passes, following this repo's CLAUDE.md, then commit.

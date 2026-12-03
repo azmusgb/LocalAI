@@ -1,0 +1,1 @@
+Using the home MCP tools, tell me the X2D printer's current state and whether any Pi Hub data source is stale. Read-only; quote the values you got.
