@@ -202,12 +202,17 @@ try {
     $unverified = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
     Assert-True ($unverified.sourceState -eq 'unverified' -and $null -eq $unverified.sourceCommit) "Source without Git must not claim a commit"
 
-    & git -C $fixtureRepo init --quiet
-    Assert-True ($LASTEXITCODE -eq 0) "Fixture Git initialization"
-    & git -C $fixtureRepo add host
-    Assert-True ($LASTEXITCODE -eq 0) "Fixture Git add"
-    & git -C $fixtureRepo -c user.name=LocalAI-Test -c user.email=localai-test@example.invalid -c commit.gpgsign=false commit --quiet -m fixture
-    Assert-True ($LASTEXITCODE -eq 0) "Fixture Git commit"
+    $gitPref = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & git -C $fixtureRepo init --quiet
+        Assert-True ($LASTEXITCODE -eq 0) "Fixture Git initialization"
+        & git -C $fixtureRepo -c core.autocrlf=false add host
+        Assert-True ($LASTEXITCODE -eq 0) "Fixture Git add"
+        & git -C $fixtureRepo -c core.autocrlf=false -c user.name=LocalAI-Test -c user.email=localai-test@example.invalid -c commit.gpgsign=false commit --quiet -m fixture
+        Assert-True ($LASTEXITCODE -eq 0) "Fixture Git commit"
+    }
+    finally { $ErrorActionPreference = $gitPref }
     & $fixtureInstaller -InstallDir $tempInstall -StartupDir $tempStartup -SkipShortcut
     $verified = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
     Assert-True ($verified.sourceState -eq 'verified' -and $verified.sourceCommit -match '^[0-9a-f]{40}$') "Committed bytes must be attributed to their commit"

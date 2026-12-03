@@ -42,8 +42,10 @@ if ($PSCmdlet.ShouldProcess($TargetScript, 'Install Start-LocalAI.ps1')) {
     $pref = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
+        $top = ([string](& git -C $RepoRoot rev-parse --show-toplevel 2>$null)).Trim()
+        $isSourceRepo = $LASTEXITCODE -eq 0 -and $top -and ([IO.Path]::GetFullPath($top) -eq [IO.Path]::GetFullPath($RepoRoot))
         $head = ([string](& git -C $RepoRoot rev-parse HEAD 2>$null)).Trim()
-        if ($LASTEXITCODE -eq 0 -and $head -match '^[0-9a-f]{40}$') {
+        if ($isSourceRepo -and $LASTEXITCODE -eq 0 -and $head -match '^[0-9a-f]{40}$') {
             $expected = ([string](& git -C $RepoRoot rev-parse ("${head}:${relativeSource}") 2>$null)).Trim()
             if ($LASTEXITCODE -eq 0 -and $expected -match '^[0-9a-f]{40}$') {
                 # Compare the installed bytes using the source path's Git filters.
