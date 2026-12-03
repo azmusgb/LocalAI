@@ -153,7 +153,7 @@ test('summarizeExternal distinguishes ComfyUI verified queue activity from Ollam
   assert.equal(internal.overallState, 'confirmed_internal_activity');
   assert.equal(internal.ollama.state, 'internal_active');
   assert.equal(internal.ollama.verifiedActive, true);
-  assert.deepEqual(internal.ollama.unknownOwnershipModels, []);
+  assert.deepEqual(internal.ollama.unknownOwnershipModels, ['qwen3.5:4b-q4_K_M']);
 
   const residentUnknown = summarizeExternal({
     ollamaPs: { models: [{ name: 'mimo-v2.6:9b-q4_K_M' }] },
@@ -171,7 +171,15 @@ test('summarizeExternal distinguishes ComfyUI verified queue activity from Ollam
     comfyQueue: { queue_running: [], queue_pending: [] },
     internalImageActive: false
   });
-  assert.equal(idle.overallState, 'confirmed_idle');
+  assert.equal(idle.overallState, 'observed_idle');
   assert.equal(idle.ollama.state, 'unloaded');
   assert.equal(idle.comfy.state, 'idle');
+});
+
+test('malformed telemetry is unavailable and historical local use does not establish ownership', () => {
+  const malformed = summarizeExternal({ ollamaPs: {}, comfyQueue: {} });
+  assert.equal(malformed.overallState, 'telemetry_unavailable');
+  const shared = summarizeExternal({ ollamaPs: { models: [{ name: 'same' }] }, localLoadedModels: ['same'], comfyQueue: { queue_running: [], queue_pending: [] } });
+  assert.deepEqual(shared.ollama.unknownOwnershipModels, ['same']);
+  assert.equal(shared.overallState, 'resident_activity_unknown');
 });

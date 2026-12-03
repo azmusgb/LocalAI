@@ -20,7 +20,7 @@ function mockRes() {
   };
 }
 
-function makeImagesHarness(t, { psModels = [], unloadFailFor = new Set(), psFail = false, tracker, externalBusy = null } = {}) {
+function makeImagesHarness(t, { psModels = [], unloadFailFor = new Set(), psFail = false, tracker, externalBusy = null, exclusiveGpu = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-coord-'));
   const storage = new Storage({ dataDir: dir });
   const runLedger = new RunLedger({ storage });
@@ -81,7 +81,8 @@ function makeImagesHarness(t, { psModels = [], unloadFailFor = new Set(), psFail
     unloadResidentModels,
     warmTextModel: () => {},
     modelUsageTracker: tracker,
-    checkExternalGpuBusy: externalBusy
+    checkExternalGpuBusy: externalBusy,
+    exclusiveGpu
   });
 
   return { images, ollamaUnloads, getComfyCalls: () => comfyPromptCalls };
@@ -281,4 +282,51 @@ test('waitIfGpuReserved aborts cleanly without leaking waiter or tracking state'
   await tracker.waitIfGpuReserved({ timeoutMs: 50 });
   assert.equal(tracker.isGpuReserved(), false);
   assert.equal(tracker.activeCount(), 0);
+});
+
+test('atomic admission cannot lose a race to an image reservation; pre-aborted callers acquire nothing', async () => {
+  const tracker = createModelUsageTracker();
+  const admitted = tracker.acquire('text');
+  assert.equal(tracker.tryReserveGpu().ok, false, 'acquire counts synchronously before the promise continuation');
+  const release = await admitted;
+  release();
+  const image = tracker.tryReserveGpu();
+  assert.equal(image.ok, true);
+  assert.equal(tracker.tryReserveGpu().ok, false, 'a second image cannot overlap handoff');
+  assert.throws(() => tracker.track('text'), /reserved/);
+  const pending = tracker.acquire('text', { timeoutMs: 1000 });
+  assert.equal(tracker.activeCount(), 0);
+  image.release();
+  const rel = await pending;
+  assert.equal(tracker.activeCount(), 1);
+  rel();
+  const ac = new AbortController();
+  ac.abort(new Error('cancelled before admission'));
+  await assert.rejects(tracker.acquire('text', { signal: ac.signal }), /cancelled before admission/);
+  assert.equal(tracker.activeCount(), 0);
+});
+
+test('shared host never unloads even a previously locally used resident model found in second inventory', async t => {
+  const tracker = createModelUsageTracker();
+  tracker.track('same-model')();
+  const h = makeImagesHarness(t, { tracker, psModels: ['same-model'], exclusiveGpu: false,
+    externalBusy: async () => ({ busy: false }) });
+  const res = mockRes();
+  await h.images.apiGenerateImage({ body: { prompt: 'A forest', checkpoint: 'sdxl.safetensors', enhance: false } }, res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, 'GPU_OWNERSHIP_UNCERTAIN');
+  assert.equal(h.ollamaUnloads.length, 0);
+  assert.equal(h.getComfyCalls(), 0);
+  assert.equal(tracker.isGpuReserved(), false);
+});
+
+test('malformed resident inventory fails closed without any unload', async () => {
+  let posts = 0;
+  const result = await unloadResidentModels({ url: 'http://ollama.test', fetch: async (url, opts) => {
+    if (opts.method === 'POST') posts++;
+    return { ok: true, json: async () => ({ models: [{ name: '' }] }) };
+  } });
+  assert.equal(result.ok, false);
+  assert.match(result.psError, /Malformed/);
+  assert.equal(posts, 0);
 });

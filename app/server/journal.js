@@ -48,7 +48,7 @@ function createJournalRoutes(ctx) {
   const localTurn = model => async ({ system, prompt }) => {
     const messages = fitMessages([{ role: 'system', content: system }, { role: 'user', content: prompt }], { numCtx: TEXT_NUM_CTX, reserve: ANSWER_RESERVE }).map(({ role, content }) => ({ role, content }));
     if (typeof waitForGpu === 'function') await waitForGpu({ timeoutMs: CHAT_MODEL_TIMEOUT_MS });
-    const release = typeof trackModelUsage === 'function' ? trackModelUsage(model) : () => {};
+    const release = typeof trackModelUsage === 'function' ? await trackModelUsage(model, { timeoutMs: CHAT_MODEL_TIMEOUT_MS }) : () => {};
     let r, raw;
     try {
       r = await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`, {

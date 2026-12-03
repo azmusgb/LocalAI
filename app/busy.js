@@ -12,6 +12,8 @@
 // A record that hasn't changed for STALE_MS is treated as stuck, not running: one forgotten record must not hold
 // every update for the full limit.
 
+const { parseResidentModels } = require('./text-context');
+
 const ACTIVE = new Set(['queued', 'running', 'streaming']);
 const STALE_MS = 60 * 60 * 1000;
 const TITLE_MAX = 80;
@@ -45,10 +47,11 @@ function summarizeExternal({
   internalImageActive = null
 } = {}) {
   const internalActiveSet = new Set((Array.isArray(internalActiveModels) ? internalActiveModels : []).map(m => String(m || '').trim()).filter(Boolean));
-  const localLoadedSet = new Set((Array.isArray(localLoadedModels) ? localLoadedModels : []).map(m => String(m || '').trim()).filter(Boolean));
+  let parsedResident = null;
+  try { parsedResident = parseResidentModels(ollamaPs); } catch { /* malformed telemetry is unavailable */ }
 
   let ollama;
-  if (ollamaError || !ollamaPs) {
+  if (ollamaError || !parsedResident) {
     ollama = {
       state: 'unavailable',
       residentModels: [],
@@ -58,13 +61,10 @@ function summarizeExternal({
       note: 'Ollama /api/ps unavailable'
     };
   } else {
-    const residentModels = [...new Set(
-      (Array.isArray(ollamaPs.models) ? ollamaPs.models : [])
-        .map(m => String(m?.name || m?.model || '').trim())
-        .filter(Boolean)
-    )];
+    const residentModels = parsedResident;
     const activeOnResident = residentModels.filter(m => internalActiveSet.has(m));
-    const unknownOwnershipModels = residentModels.filter(m => !internalActiveSet.has(m) && !localLoadedSet.has(m));
+    // Even a model currently used internally can also be used by a direct external client.
+    const unknownOwnershipModels = residentModels;
     let state = 'unloaded';
     let note = 'No resident Ollama models';
     if (residentModels.length > 0) {
@@ -87,7 +87,7 @@ function summarizeExternal({
   }
 
   let comfy;
-  if (comfyError || !comfyQueue) {
+  if (comfyError || !Array.isArray(comfyQueue?.queue_running) || !Array.isArray(comfyQueue?.queue_pending)) {
     comfy = { state: 'unavailable', runningCount: null, pendingCount: null, verifiedActive: false };
   } else {
     const runningCount = Array.isArray(comfyQueue.queue_running) ? comfyQueue.queue_running.length : 0;
@@ -113,7 +113,7 @@ function summarizeExternal({
   else if (comfy.state === 'external_running' || (internalImageActive === null && comfy.verifiedActive)) overallState = 'confirmed_external_activity';
   else if (ollama.state === 'unavailable' && comfy.state === 'unavailable') overallState = 'telemetry_unavailable';
   else if (ollama.residentModels.length > 0) overallState = 'resident_activity_unknown';
-  else if (ollama.state === 'unloaded' && comfy.state === 'idle') overallState = 'confirmed_idle';
+  else if (ollama.state === 'unloaded' && comfy.state === 'idle') overallState = 'observed_idle';
   else overallState = 'telemetry_unavailable';
 
   return { overallState, ollama, comfy };

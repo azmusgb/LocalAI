@@ -108,8 +108,9 @@ function createModelUsageTracker() {
     while (gpuWaiters.length) gpuWaiters.shift()();
   };
 
-  return {
+  const tracker = {
     track(model) {
+      if (gpuReserved > 0) throw Object.assign(new Error('GPU is reserved for image generation'), { code: 'GPU_BUSY', statusCode: 503 });
       const name = String(model || '').trim() || 'default';
       counts.set(name, (counts.get(name) || 0) + 1);
       localLoaded.add(name);
@@ -123,6 +124,17 @@ function createModelUsageTracker() {
         if (next <= 0) counts.delete(name);
         else counts.set(name, next);
       };
+    },
+    // Check and increment without an await between the check and track().
+    async acquire(model, { signal, timeoutMs = 0 } = {}) {
+      const deadline = timeoutMs > 0 ? performance.now() + timeoutMs : Infinity;
+      for (;;) {
+        signal?.throwIfAborted?.();
+        if (performance.now() >= deadline) throw Object.assign(new Error('Timed out waiting for GPU'), { code: 'MODEL_TIMEOUT' });
+        if (gpuReserved === 0) return tracker.track(model);
+        const remaining = Number.isFinite(deadline) ? Math.max(1, Math.ceil(deadline - performance.now())) : 0;
+        await tracker.waitIfGpuReserved({ signal, timeoutMs: remaining });
+      }
     },
     recordLocalLoad(model) {
       const name = String(model || '').trim();
@@ -142,7 +154,7 @@ function createModelUsageTracker() {
     isActive(model) { return (counts.get(String(model || '').trim()) || 0) > 0; },
     isGpuReserved() { return gpuReserved > 0; },
     tryReserveGpu() {
-      if (total > 0) {
+      if (total > 0 || gpuReserved > 0) {
         return { ok: false, activeModels: [...counts.keys()], gpuReserved: gpuReserved > 0 };
       }
       gpuReserved++;
@@ -158,8 +170,8 @@ function createModelUsageTracker() {
       };
     },
     waitIfGpuReserved({ signal, timeoutMs = 0 } = {}) {
+      if (signal?.aborted) return Promise.reject(signal.reason || Object.assign(new Error('Aborted waiting for GPU'), { code: 'ABORT_ERR' }));
       if (gpuReserved <= 0) return Promise.resolve();
-      signal?.throwIfAborted?.();
       return new Promise((resolve, reject) => {
         let timer = null;
         let done = false;
@@ -184,6 +196,18 @@ function createModelUsageTracker() {
       });
     }
   };
+  return tracker;
+}
+
+// A successful HTTP response is not an inventory unless it contains a valid models array.
+function parseResidentModels(payload) {
+  if (!Array.isArray(payload?.models)) throw new Error('Malformed Ollama /api/ps: models array required');
+  const names = payload.models.map(m => {
+    const name = m?.name || m?.model;
+    if (typeof name !== 'string' || !name.trim()) throw new Error('Malformed Ollama /api/ps: model name required');
+    return name.trim();
+  });
+  return [...new Set(names)];
 }
 
 // Queries Ollama /api/ps to discover actual resident models (never assuming only the default model is loaded)
@@ -198,17 +222,14 @@ async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = 
   try {
     const res = await fetchFn(`${root}/api/ps`, { method: 'GET' }, waitMs);
     if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 'no response'}`);
-    psPayload = await res.json();
+    psPayload = parseResidentModels(await res.json());
   } catch (e) {
     out.ok = false;
     out.psError = String(e?.message || e);
     return out;
   }
 
-  const models = (Array.isArray(psPayload?.models) ? psPayload.models : [])
-    .map(m => String(m?.name || m?.model || '').trim())
-    .filter(Boolean);
-  out.resident = [...new Set(models)];
+  out.resident = psPayload;
 
   for (const name of out.resident) {
     if (keep.has(name) || (typeof shouldKeep === 'function' && shouldKeep(name))) {
@@ -228,4 +249,4 @@ async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = 
   return out;
 }
 
-module.exports = { parseNumCtx, parseKeepAlive, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_NUM_CTX, TEXT_KEEP_ALIVE, ANSWER_RESERVE, CHARS_PER_TOKEN, estimateTokens, fitMessages, warmTextModel, unloadTextModel, unloadResidentModels, createModelUsageTracker };
+module.exports = { parseNumCtx, parseKeepAlive, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_NUM_CTX, TEXT_KEEP_ALIVE, ANSWER_RESERVE, CHARS_PER_TOKEN, estimateTokens, fitMessages, warmTextModel, unloadTextModel, unloadResidentModels, createModelUsageTracker, parseResidentModels };

@@ -282,7 +282,7 @@ function createChat(ctx) {
         if (signal?.aborted) throw cancelError(signal);
         if (typeof waitForGpu === 'function') await waitForGpu({ signal, timeoutMs: CHAT_MODEL_TIMEOUT_MS });
         const think = resolveThinkOption(body, prep.model);
-        const releaseUsage = typeof trackModelUsage === 'function' ? trackModelUsage(prep.model) : () => {};
+        const releaseUsage = typeof trackModelUsage === 'function' ? await trackModelUsage(prep.model, { signal, timeoutMs: CHAT_MODEL_TIMEOUT_MS }) : () => {};
         let raw, r;
         try {
           r = await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`, {
@@ -439,9 +439,9 @@ function createChat(ctx) {
           clearTimeout(idleTimer);
           await waitForGpu({ signal: controller.signal, timeoutMs: totalLimitMs });
         }
-        armIdle();
         const think = resolveThinkOption(body, prep.model);
-        releaseUsage = typeof trackModelUsage === 'function' ? trackModelUsage(prep.model) : () => {};
+        releaseUsage = typeof trackModelUsage === 'function' ? await trackModelUsage(prep.model, { signal: controller.signal, timeoutMs: totalLimitMs }) : () => {};
+        armIdle();
         // modelFetch: no 300 s limit on Ollama's first byte while it reads a long prompt behind other work.
         const upstream = await modelFetch(`${OLLAMA_URL}/api/chat`, {
           method: 'POST',
