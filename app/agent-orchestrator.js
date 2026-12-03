@@ -42,11 +42,35 @@ module.exports=function createAgentOrchestrator(deps={}){
  // One 'mission' listener per open SSE client and per in-flight async mission run (each removed when its mission ends): more than 10 is normal.
  events.setMaxListeners(0);
  const iso=()=>new Date().toISOString(),id=p=>p+'-'+Date.now().toString(36)+'-'+Math.random().toString(16).slice(2,8);
- async function models(){const r=await fetchWithTimeout(ollamaUrl+'/api/tags',{method:'GET'},15000);if(!r.ok)throw new Error('Ollama inventory unavailable: HTTP '+r.status);const j=await r.json();return (j.models||[]).filter(x=>!x.remote_model&&!/[:-]cloud(?:$|[-:])/i.test(x.name||'')).map(x=>({name:x.name,size:x.size,modified_at:x.modified_at}));}
- function modelScore(name,task){let s=0,n=name.toLowerCase(),t=task.toLowerCase();if(/coder|code|debug|implement|engineering/.test(t)&&/coder|qwen/.test(n))s+=40;if(/document|summar|write|research|ux|design/.test(t)&&/qwen|gemma/.test(n))s+=25;if(/32k|16k/.test(n))s+=8;if(name===defaultModel)s+=5;return s}
+ async function models(){const r=await fetchWithTimeout(ollamaUrl+'/api/tags',{method:'GET'},15000);if(!r.ok)throw new Error('Ollama inventory unavailable: HTTP '+r.status);const j=await r.json();return (j.models||[]).filter(x=>!x.remote_model&&!/[:-]cloud(?:$|[-:])/i.test(x.name||'')).map(x=>({name:x.name,size:x.size,modified_at:x.modified_at,...(x.details&&typeof x.details==='object'?{details:x.details}:{})}));}
+ const MAX_GPU_FIT_BYTES=6.5*1024*1024*1024;
+ const MAX_GPU_FIT_PARAMS_B=14;
+ function parseParamBillions(modelOrName){
+  const raw=typeof modelOrName==='string'?modelOrName:(modelOrName?.details?.parameter_size||modelOrName?.parameterSize||modelOrName?.name||'');
+  const m=/(\d+(?:\.\d+)?)\s*b\b/i.exec(String(raw));
+  if(m)return Number(m[1]);
+  const n=typeof modelOrName==='string'?modelOrName:String(modelOrName?.name||'');
+  const tag=/[:-](\d+(?:\.\d+)?)b(?:$|[-\w])/i.exec(n);
+  return tag?Number(tag[1]):null;
+ }
+ function modelScore(modelOrName,task){
+  const m=typeof modelOrName==='string'?{name:modelOrName}:(modelOrName||{});
+  const name=String(m.name||'');
+  let s=0,n=name.toLowerCase(),t=String(task||'').toLowerCase();
+  if(/coder|code|debug|implement|engineering/.test(t)&&/coder|qwen|devstral|deepseek/.test(n))s+=40;
+  if(/document|summar|write|research|ux|design/.test(t)&&/qwen|gemma|mimo|granite/.test(n))s+=25;
+  const ctx=Number(m.configuredContext||m.contextCapacity||0);
+  if(Number.isFinite(ctx)&&ctx>=16384)s+=8;
+  if(name===defaultModel)s+=10;
+  const paramsB=parseParamBillions(m);
+  const sizeBytes=Number(m.size||m.sizeBytes||0);
+  const spillsGpu=(Number.isFinite(paramsB)&&paramsB>=MAX_GPU_FIT_PARAMS_B)||(Number.isFinite(sizeBytes)&&sizeBytes>MAX_GPU_FIT_BYTES);
+  if(spillsGpu&&name!==defaultModel)s-=50;
+  return s;
+ }
  // A mission may name its workers' model (developer tools, Agent World's start sheet); it must be installed exactly as named.
  async function checkWorkerModel(name,inventory){const inv=inventory||await models(),names=inv.map(x=>x.name);if(typeof name!=='string'||!names.includes(name))throw Object.assign(new Error('Unknown model '+JSON.stringify(String(name))+'. Installed: '+(names.join(', ')||'none')),{statusCode:400,code:'UNKNOWN_MODEL',installed:names});return name}
- async function routeModel(task,inventory){const inv=inventory||await models();if(!inv.length)throw new Error('No installed Ollama models reported');const ranked=inv.map(m=>({...m,score:modelScore(m.name,task)})).sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name));return {model:ranked[0].name,score:ranked[0].score,reason:'Highest deterministic fit among installed Ollama models',inventory:ranked};}
+ async function routeModel(task,inventory){const inv=inventory||await models();if(!inv.length)throw new Error('No installed Ollama models reported');const ranked=inv.map(m=>({...m,score:modelScore(m,task)})).sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name));return {model:ranked[0].name,score:ranked[0].score,reason:'Highest deterministic fit among installed Ollama models',inventory:ranked};}
  function termHit(text,term){const t=String(term||'').toLowerCase();if(!t)return false;let i=text.indexOf(t);while(i>=0){if(i===0||!/[a-z0-9]/.test(text[i-1]))return true;i=text.indexOf(t,i+1)}return false}
  function activeWorkload(){
   const counts={};for(const m of storage.list(missionsFile,{status:'running'}))for(const w of m.workers||[])if(w.state==='running'||w.state==='pending')counts[w.id]=(counts[w.id]||0)+1;return counts

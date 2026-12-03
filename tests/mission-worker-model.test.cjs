@@ -66,3 +66,29 @@ test('an uninstalled workers\' model is refused with the installed names', async
   assert.equal(turns.length, 0);
   assert.equal(await orchestrator.checkWorkerModel(CODER), CODER);
 });
+
+test('routeModel ignores naive tag-suffix bias and avoids oversized models that spill 6 GB VRAM', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-routing-fit-'));
+  const orchestrator = createOrchestrator({
+    dataDir,
+    ollamaUrl: 'http://unused.invalid',
+    defaultModel: 'qwen3.5:4b-q4_K_M',
+    fetchWithTimeout: async () => ({
+      ok: true,
+      json: async () => ({
+        models: [
+          { name: 'qwen3-coder:30b', size: 19 * 1024 * 1024 * 1024, details: { parameter_size: '30.5B' } },
+          { name: 'qwen3:4b-instruct-32k', size: 2.6 * 1024 * 1024 * 1024, details: { parameter_size: '4.0B' } },
+          { name: 'qwen3.5:4b-q4_K_M', size: 2.9 * 1024 * 1024 * 1024, details: { parameter_size: '4.7B' } }
+        ]
+      })
+    }),
+    runLocalModel: async () => 'ok'
+  });
+  t.after(() => { orchestrator.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+  const codeRoute = await orchestrator.route('engineering debug code review');
+  assert.equal(codeRoute.model, 'qwen3.5:4b-q4_K_M', 'must not pick 30B VRAM-spilling model or -32k tag suffix over default 4B');
+  const rankedNames = codeRoute.inventory.map(m => m.name);
+  assert.equal(rankedNames.at(-1), 'qwen3-coder:30b');
+});
