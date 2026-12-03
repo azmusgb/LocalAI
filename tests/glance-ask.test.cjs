@@ -463,6 +463,7 @@ async function startComfy(t, { promptStatus = 500 } = {}) {
     req.on('end', () => {
       const send = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
       if (req.url === '/object_info/CheckpointLoaderSimple') return send(200, { CheckpointLoaderSimple: { input: { required: { ckpt_name: [['sdxl-test.safetensors']] } } } });
+      if (req.url === '/queue') return send(200, { queue_running: [], queue_pending: [] });
       if (req.url === '/prompt') { prompts.push(body); return promptStatus === 200 ? send(200, { prompt_id: `p${prompts.length}` }) : send(promptStatus, { error: 'test comfy' }); }
       // A queued prompt finishes at once with one image.
       const done = req.url.match(/^\/history\/(p\d+)$/);

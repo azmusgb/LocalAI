@@ -14,14 +14,25 @@ async function startServer(t, extraEnv = {}, seed = null, tags = ['test-model'])
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-runs-'));
   if (seed) { const { Storage } = require('../app/storage'); const storage = new Storage({ dataDir }); seed(storage); storage.close?.(); }
   const ollamaCalls = []; // every /api/chat and /api/generate body Ollama received, in order
+  const resident = new Set();
   const mock = http.createServer((req, res) => {
     let raw = '';
     req.on('data', c => raw += c);
     req.on('end', () => {
-      if (req.url === '/api/chat' || req.url === '/api/generate') { try { ollamaCalls.push({ url: req.url, body: JSON.parse(raw) }); } catch {} }
+      if (req.url === '/api/chat' || req.url === '/api/generate') {
+        try {
+          const parsed = JSON.parse(raw);
+          ollamaCalls.push({ url: req.url, body: parsed });
+          if (req.url === '/api/chat' && parsed?.model) resident.add(parsed.model);
+          if (req.url === '/api/generate' && parsed?.model) {
+            if (parsed.keep_alive === 0) resident.delete(parsed.model);
+            else resident.add(parsed.model);
+          }
+        } catch {}
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (req.url === '/api/tags') return res.end(JSON.stringify({ models: tags.map(name => ({ name })) }));
-      if (req.url === '/api/ps') return res.end(JSON.stringify({ models: [] }));
+      if (req.url === '/api/ps') return res.end(JSON.stringify({ models: [...resident].map(name => ({ name, model: name })) }));
       res.end(JSON.stringify({ message: { content: 'Run API result' } }));
     });
   });
@@ -213,6 +224,7 @@ test('image runs share a thread', { timeout: 60000 }, async t => {
     req.on('end', () => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (req.url.startsWith('/object_info/CheckpointLoaderSimple')) return res.end(JSON.stringify({ CheckpointLoaderSimple: { input: { required: { ckpt_name: [['sd15.safetensors']] } } } }));
+      if (req.url === '/queue') return res.end(JSON.stringify({ queue_running: [], queue_pending: [] }));
       if (req.url === '/prompt') return res.end(JSON.stringify({ prompt_id: 'p1' }));
       if (req.url.startsWith('/history/')) return res.end(JSON.stringify({ p1: { status: { status_str: 'success' }, outputs: { 9: { images: [{ filename: 'a.png', subfolder: '', type: 'output' }] } } } }));
       res.end('{}');
@@ -241,6 +253,7 @@ test('an image survives a ComfyUI that is too busy to answer one progress check'
     req.on('end', () => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (req.url.startsWith('/object_info/CheckpointLoaderSimple')) return res.end(JSON.stringify({ CheckpointLoaderSimple: { input: { required: { ckpt_name: [['sd15.safetensors']] } } } }));
+      if (req.url === '/queue') return res.end(JSON.stringify({ queue_running: [], queue_pending: [] }));
       if (req.url === '/prompt') return res.end(JSON.stringify({ prompt_id: 'p1' }));
       if (req.url.startsWith('/history/')) {
         const done = () => res.end(JSON.stringify({ p1: { status: { status_str: 'success' }, outputs: { 9: { images: [{ filename: 'a.png', subfolder: '', type: 'output' }] } } } }));
@@ -278,6 +291,7 @@ test('Z-Image Turbo: Best engine, its graph, and the chat snapshot', { timeout: 
       if (node && !lists[node]) { res.writeHead(404); return res.end('{}'); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (node) return res.end(JSON.stringify({ [node]: { input: { required: { [lists[node][0]]: [lists[node][1]] } } } }));
+      if (req.url === '/queue') return res.end(JSON.stringify({ queue_running: [], queue_pending: [] }));
       if (req.url === '/prompt') { queued.push(JSON.parse(raw).prompt); return res.end(JSON.stringify({ prompt_id: 'z1' })); }
       if (req.url.startsWith('/history/')) return res.end(JSON.stringify({ z1: { status: { status_str: 'success' }, outputs: { 9: { images: [{ filename: 'z.png', subfolder: '', type: 'output' }] } } } }));
       res.end('{}');
@@ -555,6 +569,7 @@ test('text-model calls use one 8192 context, stay warm, and take turns with imag
     req.on('end', () => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (req.url.startsWith('/object_info/CheckpointLoaderSimple')) return res.end(JSON.stringify({ CheckpointLoaderSimple: { input: { required: { ckpt_name: [['sd15.safetensors']] } } } }));
+      if (req.url === '/queue') return res.end(JSON.stringify({ queue_running: [], queue_pending: [] }));
       if (req.url === '/prompt') { order.push('comfy'); return res.end(JSON.stringify({ prompt_id: 'p1' })); }
       if (req.url.startsWith('/history/')) return res.end(JSON.stringify({ p1: { status: { status_str: 'success' }, outputs: { 9: { images: [{ filename: 'a.png', subfolder: '', type: 'output' }] } } } }));
       res.end('{}');
@@ -563,7 +578,7 @@ test('text-model calls use one 8192 context, stay warm, and take turns with imag
   comfy.listen(0, '127.0.0.1');
   await once(comfy, 'listening');
   t.after(async () => { comfy.closeAllConnections(); await new Promise(resolve => comfy.close(resolve)); });
-  const { request, base, ollamaCalls } = await startServer(t, { COMFY_URL: `http://127.0.0.1:${comfy.address().port}` });
+  const { request, base, ollamaCalls } = await startServer(t, { COMFY_URL: `http://127.0.0.1:${comfy.address().port}`, LOCALAI_GPU_EXCLUSIVE: 'on' });
   const waitFor = async (fn) => { for (let i = 0; i < 100 && !fn(); i++) await new Promise(r => setTimeout(r, 50)); };
 
   // Startup: exactly one background warm-up.

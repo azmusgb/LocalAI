@@ -13,7 +13,10 @@ const MODEL = process.env.MODEL || 'qwen3:4b-instruct-32k';
 const OLLAMA_URL = process.env.OLLAMA_URL || 'http://host.docker.internal:11434';
 const { modelFetch, modelFetchWithTimeout } = require('./model-http');
 const { isAboutLocalAi, aboutApplianceBlock } = require('./about-appliance');
-const { TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_KEEP_ALIVE, ANSWER_RESERVE, fitMessages, warmTextModel, unloadTextModel } = require('./text-context');
+const { TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_KEEP_ALIVE, ANSWER_RESERVE, fitMessages, warmTextModel, unloadTextModel, unloadResidentModels, createModelUsageTracker, parseResidentModels } = require('./text-context');
+const modelUsageTracker = createModelUsageTracker();
+// Deployment assertion, NOT inferred from residency. Leave off when Mac, proxy, CLI or other clients can bypass LocalAI.
+const exclusiveGpu = process.env.LOCALAI_GPU_EXCLUSIVE === 'on';
 const COMFY_URL = process.env.COMFY_URL || 'http://host.docker.internal:8188';
 const N8N_URL = process.env.N8N_URL || 'http://local-ai-n8n:5678';
 const PROXY_URL = process.env.PROXY_URL || 'http://local-ai-ollama-responses-proxy:8080';
@@ -29,6 +32,14 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const SELF_APP_ROOT = process.env.SELF_APP_ROOT || '/app';
 const ENGINEERING_MODEL_TIMEOUT_MS = Math.max(60000, Math.min(1800000, Number(process.env.ENGINEERING_MODEL_TIMEOUT_MS || 600000)));
 const CHAT_MODEL_TIMEOUT_MS = Math.max(30000, Math.min(900000, Number(process.env.CHAT_MODEL_TIMEOUT_MS || 180000)));
+const CHAT_TOTAL_TIMEOUT_MS = Math.max(CHAT_MODEL_TIMEOUT_MS, Math.min(3600000, Number(process.env.CHAT_TOTAL_TIMEOUT_MS || Math.max(CHAT_MODEL_TIMEOUT_MS * 3, 600000))));
+const REASONING_HEARTBEAT_MS = Math.max(250, Math.min(30000, Number(process.env.REASONING_HEARTBEAT_MS || 2000)));
+const THINKING_SETTINGS = (() => {
+  try {
+    const parsed = process.env.LOCALAI_THINKING_SETTINGS ? JSON.parse(process.env.LOCALAI_THINKING_SETTINGS) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+})();
 // Mission settings (agent-orchestrator.js). Each is optional; out-of-range values fall back to the default.
 const envInt = (name, min, max) => { const n = Number(process.env[name]); return Number.isSafeInteger(n) && n >= min && n <= max ? n : undefined; };
 const MISSION_TIMEOUT_MS = envInt('LOCALAI_MISSION_TIMEOUT_MS', 1000, 3600000); // a worker's and the coordinator's deadline; default 10 minutes
@@ -425,7 +436,7 @@ const { artcraftStatusRead, gridcraftHealthRead, workshopStatusRead, bridgeHealt
 // they are looked up when called (the server split, step 6).
 const { addNotification, apiApprovalCreate, apiApprovalDecide, apiApprovals, apiNotificationSeed, apiNotificationSystem, apiNotificationUpdate, apiNotifications, approvalStore, notificationStore, resolveDeployFailures } = require('./server/notifications').createNotifications({ APPROVALS_STORE, NOTIFICATIONS_STORE, changeStore: (...a) => changeStore(...a), decideChange: (...a) => decideChange(...a), hostDetail, isInfoNotice, journalWriter, json, makeId, normalizeTitle, notifier, notifyLib, nowIso, objectStore, prependRecord, readBody, recordActivity, requireFeature, saveStore, storage, storageError });
 const { apiNavPins } = require('./server/nav-pins').createNavPins({ json, readBody, sameOriginJson, storage, storageError });
-const { apiJournal, apiJournalAsk, apiJournalDelete, startPastWork } = require('./server/journal').createJournalRoutes({ ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, MODEL, OLLAMA_URL, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, coordinator, fitMessages, journal, json, modelFetchWithTimeout, prints: piHub.prints, readBody, runLedger, storageError });
+const { apiJournal, apiJournalAsk, apiJournalDelete, startPastWork } = require('./server/journal').createJournalRoutes({ ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, MODEL, OLLAMA_URL, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, coordinator, fitMessages, journal, json, modelFetchWithTimeout, prints: piHub.prints, readBody, runLedger, storageError, trackModelUsage: (...a) => modelUsageTracker.acquire(...a), waitForGpu: opts => modelUsageTracker.waitIfGpuReserved(opts) });
 const { apiResearchDocuments, apiResearchPause, apiResearchSourceAdd, apiResearchSourceFetch, apiResearchSourceUpdate, apiResearchSources, apiResearchState, apiResearchFindings, apiResearchFindingDecide, apiResearchFindingPromote, apiImproveOutcome, apiResearchExperiments, apiResearchContracts, apiResearchTopics, apiResearchTopicUpdate, apiResearchConflicts, apiResearchShipOutcome, apiResearchDefect } = require('./server/research').createResearchRoutes({ outcomes: researchOutcomes, budget: researchBudget, measures: researchMeasures, reader: { state: () => researchReader.state() }, changes: { addResearchItem: (...a) => addResearchItem(...a) }, experiments: researchExperiments, intake: researchIntake, json, readBody, store: researchStore, storageError, topics: researchTopics });
 setInterval(() => researchIntake.tick().catch(e => console.error(`${nowIso()} Research intake failed:`, e)), 30000).unref?.();
 const { apiFeedback, apiFeedbackSummary } = require('./server/answer-feedback').createAnswerFeedbackRoutes({ answerFeedback, json, readBody, runLedger });
@@ -433,7 +444,50 @@ const { apiNavOpen, apiNavOpens, apiNavOpensClear } = require('./server/nav').cr
 const { accessAddresses, apiAccess, apiPush, apiReleases, recordReleaseHistory } = require('./server/push').createPush({ APP_VERSION, json, notifier, nowIso, pushLib, readBody, release, resolveDeployFailures, storage, storageError });
 const { apiBrowserFetch, apiComputerBatch, apiHttpCheck, apiRepoInspect, apiWorkbenchCommand, apiWorkbenchDiff, apiWorkbenchRead, apiWorkbenchSearch, apiWorkbenchTree, apiWorkbenchWrite, childEnv, safeWorkspacePath, simpleDiff, workspaceRel } = require('./server/workbench').createWorkbench({ URL, WORKSPACE_ROOT, fetchWithTimeout, fs, json, path, readBody, recordActivity, requireFeature, spawn, storageError });
 const { apiConversationDelete, apiConversationSave, apiConversations, apiKnowledge, apiKnowledgeDelete, apiKnowledgeImport, apiKnowledgeSearch, apiMemory, apiMemoryAdd, apiMemoryDelete, apiMemoryUpdate, apiProjectIntelligence, apiProjects, apiProjectsCreate, apiProjectsUpdate, knowledgeScore, knowledgeStore, projectStore } = require('./server/projects').createProjects({ CONVERSATIONS_STORE, KNOWLEDGE_STORE, MEMORY_STORE, PROJECTS_STORE, json, makeId, normalizeTitle, nowIso, objectStore, readBody, recordActivity, requireFeature, saveStore, storage, storageError });
-const { apiCheckpoints, apiGenerateImage, apiImageModels, apiImageView, getImageModelLists, warmText } = require('./server/images').createImages({ COMFY_URL, IMAGE_ESTIMATES, IMAGE_PROMPT_MODEL, MODEL, OLLAMA_URL, URL, buildImageModelCatalog, cleanRunId, comfyOptions, fetchWithTimeout, getCheckpointNames, imageEngines, json, modelFetchWithTimeout, readBody, recordActivity, recordArtifact, runLedger, titleFromText, unloadTextModel, warmTextModel });
+let isImageActive = () => false;
+async function checkExternalGpuBusy() {
+  if (COMFY_URL && !isImageActive()) {
+    try {
+      const qRes = await fetchWithTimeout(`${COMFY_URL}/queue`, {}, 2000);
+      if (qRes.ok) {
+        const q = await qRes.json();
+        if (!Array.isArray(q?.queue_running) || !Array.isArray(q?.queue_pending)) return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'ComfyUI queue response is malformed.' };
+        const queued = q.queue_running.length + q.queue_pending.length;
+        if (queued > 0) return { busy: true, code: 'GPU_BUSY', reason: 'ComfyUI is busy with an external image job.' };
+      } else return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'ComfyUI queue is unavailable.' };
+    } catch { return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'ComfyUI queue is unavailable.' }; }
+  }
+  try {
+    const psRes = await fetchWithTimeout(`${OLLAMA_URL}/api/ps`, {}, 2000);
+    if (!psRes.ok) {
+      return { busy: true, code: 'GPU_UNLOAD_FAILED', reason: `Could not verify resident Ollama models before image generation (HTTP ${psRes.status}).` };
+    }
+    const resident = parseResidentModels(await psRes.json());
+    // Historical local use is not ownership: another client may be using the same model.
+    const unknown = exclusiveGpu ? [] : resident;
+    if (unknown.length > 0) {
+      return {
+        busy: true,
+        code: 'GPU_OWNERSHIP_UNCERTAIN',
+        reason: `Ollama has resident model(s) (${unknown.join(', ')}) whose external ownership is uncertain; deferring unload to avoid interrupting external inference.`
+      };
+    }
+  } catch (e) {
+    // Only unreachable network/connection errors or disabled-port sentinels mean Ollama is down; HTTP errors and timeouts fail closed.
+    const codes = [e?.code, e?.cause?.code, ...(Array.isArray(e?.cause?.errors) ? e.cause.errors.map(x => x?.code) : [])].filter(Boolean);
+    const UNREACHABLE = new Set(['ECONNREFUSED']);
+    const unreachable = codes.some(c => UNREACHABLE.has(c)) || /\bbad port\b/i.test(String(e?.cause?.message || ''));
+    if (!unreachable) {
+      return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: `Could not confirm Ollama GPU ownership (${e?.message || codes[0] || 'error'}); deferring unload.` };
+    }
+    // No answering endpoint: never send unload requests. This is not proof of exclusive GPU ownership.
+    return { busy: false, ollamaUnavailable: true };
+  }
+  return { busy: false };
+}
+const imageApi = require('./server/images').createImages({ COMFY_URL, IMAGE_ESTIMATES, IMAGE_PROMPT_MODEL, MODEL, OLLAMA_URL, URL, buildImageModelCatalog, cleanRunId, comfyOptions, fetchWithTimeout, getCheckpointNames, imageEngines, json, modelFetchWithTimeout, readBody, recordActivity, recordArtifact, runLedger, titleFromText, unloadTextModel, unloadResidentModels, warmTextModel, modelUsageTracker, checkExternalGpuBusy, exclusiveGpu });
+const { apiCheckpoints, apiGenerateImage, apiImageModels, apiImageView, getImageModelLists, warmText } = imageApi;
+isImageActive = imageApi.isImageActive;
 const atlas = require('./server/atlas').createAtlas({ json, readBody, fetchWithTimeout, systemsCache: path.join(DATA_DIR, 'atlas-systems.json') });
 const { apiAtlas } = atlas;
 // Step 10: snapshot each live release's commit, from Pi Hub's release records (app/atlas-releases.js).
@@ -444,7 +498,7 @@ const watchRead = () => ({ ...watchdog.summary(), display: storage.readSetting('
 const contract = require('./server/contract').createContract({ getStatus: getStatusAndRecordTransition, gridcraftHealthRead, artcraftStatusRead, workshopStatusRead, watchRead, ollamaUrl: OLLAMA_URL, fetchWithTimeout, defaultModel: MODEL, protectedModels, pullsList: () => modelPulls.list(), routingRead });
 // Takes changeStore, duplicateHtmlIds, duplicateTopLevelFunctions, generatePatchPlan, publicChange, runImproveReconcile, runProcess, saveChanges from changes.js, which takes names from it in turn: looked up when called (never at load).
 const { apiIssuePrepareChange, apiIssueUpdate, apiIssues, apiIssuesScan, apiQuality, apiQualityClientEvent, apiQualityScan, issueSchedulerTick, issueStore, saveIssues } = require('./server/quality').createQuality({ APP_DIR, PUBLIC_DIR, SELF_APP_ROOT, addNotification, changeStore: (...a) => changeStore(...a), duplicateHtmlIds: (...a) => duplicateHtmlIds(...a), duplicateTopLevelFunctions: (...a) => duplicateTopLevelFunctions(...a), featureAtLeast, fs, generatePatchPlan: (...a) => generatePatchPlan(...a), getStatusAndRecordTransition, json, makeId, nowIso, objectStore, path, prependRecord, publicChange: (...a) => publicChange(...a), readBody, recordActivity, requireFeature, runImproveReconcile: (...a) => runImproveReconcile(...a), runProcess: (...a) => runProcess(...a), saveChanges: (...a) => saveChanges(...a), saveStore, storageError });
-const { busyNow, missionModelQueue, apiAgentCatalog, apiAgentDispatch, apiAgentMission, apiAgentMissionEvents, apiAgentMissionStart, apiAgentMissions, apiAgentModels, apiAgentPlan, apiAgentRun, apiAgents, apiBusy, apiSpecialistRun, runEngineeringPlannerModel, runLocalModel, startMissionRun } = require('./server/agents').createAgents({ APPROVALS_STORE, APP_DIR, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText });
+const { busyNow, missionModelQueue, apiAgentCatalog, apiAgentDispatch, apiAgentMission, apiAgentMissionEvents, apiAgentMissionStart, apiAgentMissions, apiAgentModels, apiAgentPlan, apiAgentRun, apiAgents, apiBusy, apiSpecialistRun, runEngineeringPlannerModel, runLocalModel, startMissionRun } = require('./server/agents').createAgents({ APPROVALS_STORE, APP_DIR, COMFY_URL, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage: (...a) => modelUsageTracker.acquire(...a), modelUsageTracker, internalImageActive: () => isImageActive() });
 // GET /api/world: Agent World's summary of the models, the printer, Spreadsheets and the Workshop display (app/world.js).
 const world = require('./world').createWorld({
   ollamaUrl: OLLAMA_URL, fetchImpl: fetchWithTimeout, modelQueue: () => missionModelQueue, busy: busyNow, printer: workshopPrinter, printerRecord: () => piHub.printer(),
@@ -465,7 +519,7 @@ const { apiRunCancel, apiRunRetry, apiRunUpdate, apiRuns, createChatExecution, n
 researchReader = require('./research/reader-job').createReaderJob({ store: researchStore, topics: researchTopics, budget: researchBudget, runModel: (prompt, system, timeoutMs) => runLocalModel(prompt, system, timeoutMs), busy: busyNow, enabled: process.env.LOCALAI_RESEARCH === 'on' && process.env.LOCALAI_RESEARCH_READER === 'on', now: clockNow, log: m => console.log(`${nowIso()} ${m}`) });
 setInterval(() => researchReader.tick().catch(e => console.error(`${nowIso()} Research reader failed:`, e)), 30000).unref?.();
 const factSuggestions = require('./fact-suggestions').createFactSuggestions({ storage, coordinator, runLocalModel, busyNow, makeId, recordActivity, json, readBody, now: clockNow, timeZone: () => voiceTimeZone(), enabled: process.env.LOCALAI_FACT_SUGGESTIONS !== 'off' });
-const { apiChat, apiChatStream, apiRoute, chatOnce } = require('./server/chat').createChat({ ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, MODEL, OLLAMA_URL, coordinator, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, aboutApplianceBlock, accessAddresses, activeRunControllers, capabilityPrompt, createChatExecution, factSuggestions, fitMessages, getCapabilitiesSnapshot, isAboutLocalAi, json, keepLongAnswer, modelFetch, modelFetchWithTimeout, projectNotes: projectId => storage.list(MEMORY_STORE, { projectId }), projectStore, readBody, recordActivity, recordTurnArtifact, runLedger, sanitizeMessages, searxSearch, selfChange, storageError, voiceFacts, voiceTimeZone: (...a) => voiceTimeZone(...a), piHub });
+const { apiChat, apiChatStream, apiRoute, chatOnce } = require('./server/chat').createChat({ ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, CHAT_TOTAL_TIMEOUT_MS, MODEL, OLLAMA_URL, REASONING_HEARTBEAT_MS, THINKING_SETTINGS, coordinator, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, aboutApplianceBlock, accessAddresses, activeRunControllers, capabilityPrompt, createChatExecution, factSuggestions, fitMessages, getCapabilitiesSnapshot, isAboutLocalAi, json, keepLongAnswer, modelFetch, modelFetchWithTimeout, projectNotes: projectId => storage.list(MEMORY_STORE, { projectId }), projectStore, readBody, recordActivity, recordTurnArtifact, runLedger, sanitizeMessages, searxSearch, selfChange, storageError, trackModelUsage: (...a) => modelUsageTracker.acquire(...a), waitForGpu: opts => modelUsageTracker.waitIfGpuReserved(opts), voiceFacts, voiceTimeZone: (...a) => voiceTimeZone(...a), piHub });
 const { apiAttention, apiDisplayAiCards, apiDisplayAlerts, apiDisplayApprovalDecide, apiDisplayApprovals, apiDisplayAsk, apiDisplayEvents, apiDisplayFeed, apiDisplayHeartbeat, apiDisplayNotify, apiDisplayPair, apiGlance, apiGlanceAsk, apiVoiceHome, apiWatchHeartbeat, voiceTimeZone } = require('./server/voice').createVoice({ APPROVALS_STORE, APP_VERSION, approvalStore, chatOnce, claudeChat, clockNow, displayAuthorized: req => displayKey.authorized(req), hubAuthorized: req => hubKey.authorized(req), displayMessages, displayPairing, featureAtLeast, fetchWithTimeout, getCapabilitiesSnapshot, glance, journalWriter, json, listenPort, materialsClient, needsThreads, needsYou, notifier, nowIso, piHub, printLab, readBody, recordActivity, runLedger, saveStore, searxSearch, startMissionRun, startPastWork, storage, storageError, text, voice, voiceFacts, watchdog, weather });
 const { setFramePolicy } = require('./server/framing');
 const server = http.createServer(async (req, res) => {
@@ -482,7 +536,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && p === '/api/signin/report') return signIn.apiReport(req, res, json);
     if (req.method === 'POST' && p === '/api/signin/report/clear') { signIn.clear(); return json(res, 200, { ok: true }); }
     if (req.method === 'GET' && p === '/healthz') return json(res, 200, { status: 'ok', appliance: 'Local AI', version: APP_VERSION, releaseCommit: release?.commit || null, storage: { engine: 'sqlite', schemaVersion: 1 }, addresses: accessAddresses() });
-    if (req.method === 'GET' && p === '/api/busy') return apiBusy(req, res);
+    if (req.method === 'GET' && p === '/api/busy') return await apiBusy(req, res, urlObj);
     if (req.method === 'GET' && p === '/api/world') return await world.api(req, res);
     if ((req.method === 'GET' || req.method === 'PUT') && p === '/api/nav/pins') return await apiNavPins(req, res);
     if (req.method === 'GET' && p === '/api/journal') return await apiJournal(req, res, urlObj);

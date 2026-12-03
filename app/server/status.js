@@ -5,7 +5,8 @@
 // what this code uses from the rest of the server.
 function createStatus(ctx) {
   const { APP_VERSION, CAPABILITY_CACHE_MS, COMFY_URL, LOCAL_UI_PORT, MAC_AI_HOME_URL, MAC_DSH_URL, MODEL, N8N_URL, OLLAMA_URL, POWERSHELL_BRIDGE_TOKEN, PROXY_URL, REPORT_PATH, SEARXNG_URL, STATUS_STORE, URL, agentRunStore, buildImageModelCatalog, changeStore, createModelPulls, effectiveEngineeringRuns, fetchWithTimeout, fs, getImageModelLists, imageEngines, issueStore, json, listenPort, loadOllamaModelRuntime, notifier, notifyLib, projectStore, readBody, readState, recordActivity, release, sameOriginJson, storageError, watchdog, writeState } = ctx;
-  const capabilityCache = { expiresAt: 0, value: null, reset() { this.expiresAt = 0; this.value = null; } };
+  const { clearShowCache } = require('../model-runtime');
+  const capabilityCache = { epoch: 0, expiresAt: 0, value: null, reset() { this.epoch += 1; this.expiresAt = 0; this.value = null; clearShowCache(); } };
 
   async function probe(name, label, url, goodCodes = [200], timeoutMs = 3000, required = true) {
     const started = Date.now();
@@ -167,7 +168,12 @@ function createStatus(ctx) {
   }
   async function apiModelPullCancel(req, res) {
     if (!sameOriginJson(req, res)) return;
-    try { const b = await readBody(req); json(res, 200, { item: modelPulls.cancel(b.name) }); }
+    try {
+      const b = await readBody(req);
+      const item = modelPulls.cancel(b.name);
+      capabilityCache.reset();
+      json(res, 200, { item });
+    }
     catch (e) { json(res, e.status || 400, { error: e.message }); }
   }
   async function apiModelDelete(req, res) {
@@ -175,10 +181,10 @@ function createStatus(ctx) {
     try {
       const b = await readBody(req);
       const result = await modelPulls.remove(b.name);
-      capabilityCache.reset();
       recordActivity('model', 'Model removed', result.name);
       json(res, 200, result);
     } catch (e) { json(res, e.status || 502, { error: e.message }); }
+    finally { capabilityCache.reset(); }
   }
 
   async function apiModels(req, res) {
@@ -187,7 +193,8 @@ function createStatus(ctx) {
         baseUrl: OLLAMA_URL,
         fetchWithTimeout,
         defaultModel: MODEL,
-        timeoutMs: 5000
+        timeoutMs: 5000,
+        includeCapabilities: true
       });
       json(res, 200, { ...runtime, protectedModels: PROTECTED_MODELS() });
     } catch (e) {
@@ -266,6 +273,7 @@ function createStatus(ctx) {
 
   async function getCapabilitiesSnapshot(force = false) {
     if (!force && capabilityCache.value && capabilityCache.expiresAt > Date.now()) return capabilityCache.value;
+    const startEpoch = capabilityCache.epoch;
     const [statusResult, imageResult, modelResult] = await Promise.allSettled([
       getStatusAndRecordTransition(),
       getImageModelLists().then(lists => ({
@@ -314,8 +322,10 @@ function createStatus(ctx) {
       powershell: { configured: !!POWERSHELL_BRIDGE_TOKEN, localOnly: true, localPort: LOCAL_UI_PORT || listenPort() },
       watch: watchdog.list()
     };
-    capabilityCache.value = snapshot;
-    capabilityCache.expiresAt = Date.now() + CAPABILITY_CACHE_MS;
+    if (capabilityCache.epoch === startEpoch) {
+      capabilityCache.value = snapshot;
+      capabilityCache.expiresAt = Date.now() + CAPABILITY_CACHE_MS;
+    }
     return snapshot;
   }
 

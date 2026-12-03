@@ -9,21 +9,46 @@ const { label: routeLabel } = require('../model-router');
 function withRouteText(m) { const t = m && m.route && typeof m.route === 'object' ? routeLabel(m.route) : ''; return t ? { ...m, routeText: t } : m; }
 
 function createAgents(ctx) {
-  const { APPROVALS_STORE, APP_DIR, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText } = ctx;
+  const { APPROVALS_STORE, APP_DIR, COMFY_URL, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage, modelUsageTracker, internalImageActive } = ctx;
+  const track = (m, opts) => (typeof trackModelUsage === 'function' ? trackModelUsage(m, opts) : typeof modelUsageTracker?.acquire === 'function' ? modelUsageTracker.acquire(m, opts) : typeof modelUsageTracker?.track === 'function' ? modelUsageTracker.track(m) : () => {});
+  const waitGpu = opts => (typeof modelUsageTracker?.waitIfGpuReserved === 'function' ? modelUsageTracker.waitIfGpuReserved(opts) : Promise.resolve());
   // What a restart would interrupt now. The host's auto-deploy holds an update while this says busy (docs/DEPLOY.md).
   // The orchestrator is only asked once something has created it: before that nothing of its can be running, and
   // creating it here would settle records from before the restart as a side effect.
-  function busyNow(){return busy.activeWork({runs:['queued','running','streaming'].flatMap(status=>runLedger.list({status,all:true})),missions:specialistOrchestrator?specialistOrchestrator.missions(200):[],specialists:specialistOrchestrator?specialistOrchestrator.runs(200):[],inFlight:inFlight.list()})}
-  function apiBusy(req,res){
-    try{json(res,200,busyNow())}
+  function busyNow(external = null){return busy.activeWork({runs:['queued','running','streaming'].flatMap(status=>runLedger.list({status,all:true})),missions:specialistOrchestrator?specialistOrchestrator.missions(200):[],specialists:specialistOrchestrator?specialistOrchestrator.runs(200):[],inFlight:inFlight.list(),...(external?{external}:{})})}
+  async function apiBusy(req,res,urlObj){
+    try{
+      if(urlObj?.searchParams?.get('external')==='1'){
+        const [psRes,qRes]=await Promise.allSettled([
+          fetchWithTimeout(`${OLLAMA_URL}/api/ps`,{},2000).then(r=>r.ok?r.json():Promise.reject(new Error(`HTTP ${r.status}`))),
+          COMFY_URL?fetchWithTimeout(`${COMFY_URL}/queue`,{},2000).then(r=>r.ok?r.json():Promise.reject(new Error(`HTTP ${r.status}`))):Promise.reject(new Error('not configured'))
+        ]);
+        const external=busy.summarizeExternal({
+          ollamaPs:psRes.status==='fulfilled'?psRes.value:null,
+          ollamaError:psRes.status==='rejected'?String(psRes.reason?.message||psRes.reason):null,
+          comfyQueue:qRes.status==='fulfilled'?qRes.value:null,
+          comfyError:qRes.status==='rejected'?String(qRes.reason?.message||qRes.reason):null,
+          internalActiveModels:typeof modelUsageTracker?.activeModels==='function'?modelUsageTracker.activeModels():[],
+          localLoadedModels:typeof modelUsageTracker?.localLoadedModels==='function'?modelUsageTracker.localLoadedModels():[],
+          internalImageActive:typeof internalImageActive==='function'?internalImageActive():null
+        });
+        return json(res,200,busyNow(external));
+      }
+      json(res,200,busyNow());
+    }
     catch(e){json(res,500,{error:String(e.message||e)})}
   }
   async function runLocalModel(prompt, system='You are a concise local AI assistant.', timeoutMs=180000, model=MODEL){
     const selectedModel=String(model||MODEL).trim()||MODEL;
-    const r=await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:selectedModel,messages:fitMessages([{role:'system',content:system},{role:'user',content:String(prompt).slice(0,50000)}]),stream:false,keep_alive:TEXT_KEEP_ALIVE,options:{num_ctx:TEXT_NUM_CTX}})},timeoutMs);
-    const raw=await r.text(); if(!r.ok)throw new Error(`Intelligence service HTTP ${r.status}: ${raw.slice(0,400)}`); const j=JSON.parse(raw); return j?.message?.content||'';
+    await waitGpu({timeoutMs});
+    const release=await track(selectedModel,{timeoutMs});
+    try{
+      const r=await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:selectedModel,messages:fitMessages([{role:'system',content:system},{role:'user',content:String(prompt).slice(0,50000)}]),stream:false,keep_alive:TEXT_KEEP_ALIVE,options:{num_ctx:TEXT_NUM_CTX}})},timeoutMs);
+      const raw=await r.text(); if(!r.ok)throw new Error(`Intelligence service HTTP ${r.status}: ${raw.slice(0,400)}`); const j=JSON.parse(raw); return j?.message?.content||'';
+    }finally{release()}
   }
   async function runEngineeringPlannerModel(prompt, system, timeoutMs=ENGINEERING_MODEL_TIMEOUT_MS){
+    await waitGpu({timeoutMs});
     const started=Date.now();
     let watchdogAborted=false;
     const payload=Buffer.from(JSON.stringify({
@@ -41,7 +66,8 @@ function createAgents(ctx) {
     const transport=endpoint.protocol==='https:'
       ? require('node:https')
       : require('node:http');
-    return await new Promise((resolve,reject)=>{
+    const releaseUsage=await track(MODEL,{timeoutMs});
+    try { return await new Promise((resolve,reject)=>{
       let settled=false;
       let timer=null;
       let req=null;
@@ -154,7 +180,7 @@ function createAgents(ctx) {
       }catch(e){
         fail(e);
       }
-    });
+    }); } finally { releaseUsage(); }
   }
   function buildAgentPlan(goal){
     const t=String(goal||'').toLowerCase(); const steps=[{name:'Understand goal',kind:'plan'}];
@@ -175,13 +201,14 @@ function createAgents(ctx) {
   const missionModelQueue=require('../agent-runtime').createModelQueue({concurrency:Number.isSafeInteger(MISSION_MODEL_CONCURRENCY)&&MISSION_MODEL_CONCURRENCY>0?MISSION_MODEL_CONCURRENCY:1});
   function getSpecialistOrchestrator(){
    if(specialistOrchestrator)return specialistOrchestrator;
+   const rawTurn=require('../agent-runtime').createOllamaTurn({ollamaUrl:OLLAMA_URL,numCtx:MISSION_NUM_CTX,keepAlive:TEXT_KEEP_ALIVE});
    specialistOrchestrator=require('../agent-orchestrator')({
     dataDir:DATA_DIR,storage,ollamaUrl:OLLAMA_URL,defaultModel:MODEL,fetchWithTimeout,runLocalModel,coordinator,
     knowledgeStore,knowledgeScore,searxSearch,researchStore,recordActivity,
     projectRoot:APP_DIR,
     // Mission turns use a context sized to fit the GPU (text-context.js MISSION_NUM_CTX), one model turn at a time, and
     // an opening-evidence budget that keeps the first prompt to about a minute of reading.
-    runAgentTurn:require('../agent-runtime').createOllamaTurn({ollamaUrl:OLLAMA_URL,numCtx:MISSION_NUM_CTX,keepAlive:TEXT_KEEP_ALIVE}),
+    runAgentTurn:async args=>{await waitGpu({signal:args?.signal,timeoutMs:MISSION_TIMEOUT_MS});const rel=await track(args?.model||MODEL,{signal:args?.signal,timeoutMs:MISSION_TIMEOUT_MS});try{return await rawTurn(args)}finally{rel()}},
     agentLimits:{maxContextChars:Math.floor((MISSION_NUM_CTX-MISSION_ANSWER_RESERVE)*3.5)},
     numCtx:MISSION_NUM_CTX,evidenceTokens:MISSION_EVIDENCE_TOKENS,modelConcurrency:MISSION_MODEL_CONCURRENCY,modelQueue:missionModelQueue,
     groundedTimeoutMs:MISSION_TIMEOUT_MS,coordinatorTimeoutMs:MISSION_TIMEOUT_MS

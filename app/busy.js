@@ -12,6 +12,8 @@
 // A record that hasn't changed for STALE_MS is treated as stuck, not running: one forgotten record must not hold
 // every update for the full limit.
 
+const { parseResidentModels } = require('./text-context');
+
 const ACTIVE = new Set(['queued', 'running', 'streaming']);
 const STALE_MS = 60 * 60 * 1000;
 const TITLE_MAX = 80;
@@ -32,7 +34,91 @@ function fresh(record, now) {
   return !Number.isFinite(at) || now - at < STALE_MS;
 }
 
-function activeWork({ runs = [], missions = [], specialists = [], inFlight = [], now = Date.now() } = {}) {
+// Summarizes observable external GPU/inference surfaces without claiming request-level certainty where APIs do not provide it:
+// - Ollama /api/ps reports resident models only (cannot distinguish loaded-idle from active external inference).
+// - ComfyUI /queue explicitly reports running and pending jobs.
+function summarizeExternal({
+  ollamaPs = null,
+  ollamaError = null,
+  comfyQueue = null,
+  comfyError = null,
+  internalActiveModels = [],
+  internalImageActive = null
+} = {}) {
+  const internalActiveSet = new Set((Array.isArray(internalActiveModels) ? internalActiveModels : []).map(m => String(m || '').trim()).filter(Boolean));
+  let parsedResident = null;
+  try { parsedResident = parseResidentModels(ollamaPs); } catch { /* malformed telemetry is unavailable */ }
+
+  let ollama;
+  if (ollamaError || !parsedResident) {
+    ollama = {
+      state: 'unavailable',
+      residentModels: [],
+      internalActiveModels: [...internalActiveSet],
+      unknownOwnershipModels: [],
+      verifiedActive: false,
+      note: 'Ollama /api/ps unavailable'
+    };
+  } else {
+    const residentModels = parsedResident;
+    const activeOnResident = residentModels.filter(m => internalActiveSet.has(m));
+    // Even a model currently used internally can also be used by a direct external client.
+    const unknownOwnershipModels = residentModels;
+    let state = 'unloaded';
+    let note = 'No resident Ollama models';
+    if (residentModels.length > 0) {
+      if (activeOnResident.length > 0) {
+        state = 'internal_active';
+        note = `Confirmed internal Ollama inference on ${activeOnResident.join(', ')}`;
+      } else {
+        state = 'loaded_unknown_activity';
+        note = 'Ollama /api/ps shows resident models; active external inference cannot be inferred from /api/ps alone';
+      }
+    }
+    ollama = {
+      state,
+      residentModels,
+      internalActiveModels: [...internalActiveSet],
+      unknownOwnershipModels,
+      verifiedActive: activeOnResident.length > 0,
+      note
+    };
+  }
+
+  let comfy;
+  if (comfyError || !Array.isArray(comfyQueue?.queue_running) || !Array.isArray(comfyQueue?.queue_pending)) {
+    comfy = { state: 'unavailable', runningCount: null, pendingCount: null, verifiedActive: false };
+  } else {
+    const runningCount = Array.isArray(comfyQueue.queue_running) ? comfyQueue.queue_running.length : 0;
+    const pendingCount = Array.isArray(comfyQueue.queue_pending) ? comfyQueue.queue_pending.length : 0;
+    const active = (runningCount + pendingCount) > 0;
+    const state = !active
+      ? 'idle'
+      : internalImageActive === true
+        ? 'internal_running'
+        : internalImageActive === false
+          ? 'external_running'
+          : 'running';
+    comfy = {
+      state,
+      runningCount,
+      pendingCount,
+      verifiedActive: runningCount > 0
+    };
+  }
+
+  let overallState;
+  if (internalActiveSet.size > 0 || internalImageActive === true) overallState = 'confirmed_internal_activity';
+  else if (comfy.state === 'external_running' || (internalImageActive === null && comfy.verifiedActive)) overallState = 'confirmed_external_activity';
+  else if (ollama.state === 'unavailable' && comfy.state === 'unavailable') overallState = 'telemetry_unavailable';
+  else if (ollama.residentModels.length > 0) overallState = 'resident_activity_unknown';
+  else if (ollama.state === 'unloaded' && comfy.state === 'idle') overallState = 'observed_idle';
+  else overallState = 'telemetry_unavailable';
+
+  return { overallState, ollama, comfy };
+}
+
+function activeWork({ runs = [], missions = [], specialists = [], inFlight = [], external = null, now = Date.now() } = {}) {
   const active = [];
   const missionIds = new Set();
   for (const r of runs) {
@@ -53,7 +139,8 @@ function activeWork({ runs = [], missions = [], specialists = [], inFlight = [],
     active.push({ kind: String(w.kind || 'work').slice(0, 40), title: title(w.title, 'Work'), startedAt: time(w.startedAt) });
   }
   const starts = active.map(a => a.startedAt).filter(Boolean).sort();
-  return { busy: active.length > 0, active, since: starts[0] || null };
+  const base = { busy: active.length > 0, active, since: starts[0] || null };
+  return external ? { ...base, external } : base;
 }
 
 // In-memory register for work that has no record while it runs. track() returns the function that ends it.
@@ -70,4 +157,4 @@ function createInFlight() {
   };
 }
 
-module.exports = { activeWork, createInFlight, STALE_MS };
+module.exports = { activeWork, createInFlight, summarizeExternal, STALE_MS };

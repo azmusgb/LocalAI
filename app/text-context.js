@@ -89,9 +89,164 @@ function warmTextModel({ fetch: fetchFn = fetch, url, model, numCtx = TEXT_NUM_C
   return post(fetchFn, url, { model, prompt: '.', stream: false, keep_alive: keepAlive, options: { num_ctx: numCtx, num_predict: 1 } }, 0);
 }
 
-// Unloads the model so an image job has the GPU to itself. Waits at most 2 s. Never throws.
+// Unloads one specific model so an image job has the GPU to itself. Waits at most 2 s. Never throws.
 function unloadTextModel({ fetch: fetchFn = fetch, url, model, waitMs = UNLOAD_WAIT_MS }) {
   return post(fetchFn, url, { model, keep_alive: 0 }, waitMs);
 }
 
-module.exports = { parseNumCtx, parseKeepAlive, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_NUM_CTX, TEXT_KEEP_ALIVE, ANSWER_RESERVE, CHARS_PER_TOKEN, estimateTokens, fitMessages, warmTextModel, unloadTextModel };
+// Tracks internally active Ollama requests and local model residency so GPU handoff (e.g., ComfyUI) never unloads
+// a model serving an active request and closes the check-then-act race between unload safety check and ComfyUI start.
+function createModelUsageTracker() {
+  const counts = new Map();
+  const localLoaded = new Set();
+  let total = 0;
+  let gpuReserved = 0;
+  const gpuWaiters = [];
+
+  const notifyGpuWaiters = () => {
+    if (gpuReserved > 0) return;
+    while (gpuWaiters.length) gpuWaiters.shift()();
+  };
+
+  const tracker = {
+    track(model) {
+      if (gpuReserved > 0) throw Object.assign(new Error('GPU is reserved for image generation'), { code: 'GPU_BUSY', statusCode: 503 });
+      const name = String(model || '').trim() || 'default';
+      counts.set(name, (counts.get(name) || 0) + 1);
+      localLoaded.add(name);
+      total++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        total = Math.max(0, total - 1);
+        const next = (counts.get(name) || 1) - 1;
+        if (next <= 0) counts.delete(name);
+        else counts.set(name, next);
+      };
+    },
+    // Check and increment without an await between the check and track().
+    async acquire(model, { signal, timeoutMs = 0 } = {}) {
+      const deadline = timeoutMs > 0 ? performance.now() + timeoutMs : Infinity;
+      for (;;) {
+        signal?.throwIfAborted?.();
+        if (performance.now() >= deadline) throw Object.assign(new Error('Timed out waiting for GPU'), { code: 'MODEL_TIMEOUT' });
+        if (gpuReserved === 0) return tracker.track(model);
+        const remaining = Number.isFinite(deadline) ? Math.max(1, Math.ceil(deadline - performance.now())) : 0;
+        await tracker.waitIfGpuReserved({ signal, timeoutMs: remaining });
+      }
+    },
+    recordLocalLoad(model) {
+      const name = String(model || '').trim();
+      if (name) localLoaded.add(name);
+    },
+    forgetLocalLoad(model) {
+      const name = String(model || '').trim();
+      if (name) localLoaded.delete(name);
+    },
+    hasLocalLoaded(model) {
+      const name = String(model || '').trim();
+      return !!name && localLoaded.has(name);
+    },
+    localLoadedModels() { return [...localLoaded]; },
+    activeModels() { return [...counts.keys()]; },
+    activeCount() { return total; },
+    isActive(model) { return (counts.get(String(model || '').trim()) || 0) > 0; },
+    isGpuReserved() { return gpuReserved > 0; },
+    tryReserveGpu() {
+      if (total > 0 || gpuReserved > 0) {
+        return { ok: false, activeModels: [...counts.keys()], gpuReserved: gpuReserved > 0 };
+      }
+      gpuReserved++;
+      let released = false;
+      return {
+        ok: true,
+        release: () => {
+          if (released) return;
+          released = true;
+          gpuReserved = Math.max(0, gpuReserved - 1);
+          notifyGpuWaiters();
+        }
+      };
+    },
+    waitIfGpuReserved({ signal, timeoutMs = 0 } = {}) {
+      if (signal?.aborted) return Promise.reject(signal.reason || Object.assign(new Error('Aborted waiting for GPU'), { code: 'ABORT_ERR' }));
+      if (gpuReserved <= 0) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        let timer = null;
+        let done = false;
+        const finish = (err) => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          signal?.removeEventListener?.('abort', onAbort);
+          const idx = gpuWaiters.indexOf(onRelease);
+          if (idx >= 0) gpuWaiters.splice(idx, 1);
+          if (err) reject(err);
+          else resolve();
+        };
+        const onRelease = () => { if (gpuReserved <= 0) finish(); else gpuWaiters.push(onRelease); };
+        const onAbort = () => finish(signal.reason || Object.assign(new Error('Aborted waiting for GPU'), { code: 'ABORT_ERR' }));
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => finish(Object.assign(new Error('Timed out waiting for GPU image job'), { code: 'MODEL_TIMEOUT' })), timeoutMs);
+          timer.unref?.();
+        }
+        gpuWaiters.push(onRelease);
+      });
+    }
+  };
+  return tracker;
+}
+
+// A successful HTTP response is not an inventory unless it contains a valid models array.
+function parseResidentModels(payload) {
+  if (!Array.isArray(payload?.models)) throw new Error('Malformed Ollama /api/ps: models array required');
+  const names = payload.models.map(m => {
+    const name = m?.name || m?.model;
+    if (typeof name !== 'string' || !name.trim()) throw new Error('Malformed Ollama /api/ps: model name required');
+    return name.trim();
+  });
+  return [...new Set(names)];
+}
+
+// Queries Ollama /api/ps to discover actual resident models (never assuming only the default model is loaded)
+// and unloads only models not listed in keepModels or protected by shouldKeep. Returns structured handoff telemetry.
+async function unloadResidentModels({ fetch: fetchFn = fetch, url, keepModels = [], shouldKeep = null, onUnloaded = null, waitMs = UNLOAD_WAIT_MS } = {}) {
+  const root = String(url || '').replace(/\/$/, '');
+  const keep = new Set((Array.isArray(keepModels) ? keepModels : []).map(m => String(m || '').trim()).filter(Boolean));
+  const out = { ok: true, resident: [], unloaded: [], skipped: [], failed: [], psError: null };
+  if (!root) { out.ok = false; out.psError = 'Ollama URL is not configured'; return out; }
+
+  let psPayload = null;
+  try {
+    const res = await fetchFn(`${root}/api/ps`, { method: 'GET' }, waitMs);
+    if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 'no response'}`);
+    psPayload = parseResidentModels(await res.json());
+  } catch (e) {
+    out.ok = false;
+    out.psError = String(e?.message || e);
+    return out;
+  }
+
+  out.resident = psPayload;
+
+  for (const name of out.resident) {
+    if (keep.has(name) || (typeof shouldKeep === 'function' && shouldKeep(name))) {
+      out.skipped.push(name);
+      continue;
+    }
+    try {
+      const r = await post(fetchFn, root, { model: name, keep_alive: 0 }, waitMs);
+      if (!r || !r.ok) throw new Error(`HTTP ${r?.status || 'timeout'}`);
+      out.unloaded.push(name);
+      if (typeof onUnloaded === 'function') onUnloaded(name);
+    } catch (e) {
+      out.ok = false;
+      out.failed.push({ model: name, error: String(e?.message || e) });
+    }
+  }
+  return out;
+}
+
+module.exports = { parseNumCtx, parseKeepAlive, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_NUM_CTX, TEXT_KEEP_ALIVE, ANSWER_RESERVE, CHARS_PER_TOKEN, estimateTokens, fitMessages, warmTextModel, unloadTextModel, unloadResidentModels, createModelUsageTracker, parseResidentModels };

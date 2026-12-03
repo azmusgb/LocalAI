@@ -64,6 +64,7 @@ services:
       MODEL: qwen3:4b-instruct-32k
       OLLAMA_URL: http://host.docker.internal:11434
       COMFY_URL: http://host.docker.internal:8188
+      LOCALAI_GPU_EXCLUSIVE: ${LOCALAI_GPU_EXCLUSIVE:-off}
       N8N_URL: http://local-ai-n8n:5678
       PROXY_URL: http://local-ai-ollama-responses-proxy:8080
       SEARXNG_URL: http://local-ai-searxng:8080

@@ -253,6 +253,7 @@ function fakeComfy() {
         uploads.push({ name, bytes: body.subarray(start, end) });
         res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ name, subfolder: '', type: 'input' }));
       }
+      if (req.url === '/queue') { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ queue_running: [], queue_pending: [] })); }
       if (req.url === '/prompt' && req.method === 'POST') { graphs.push(JSON.parse(body).prompt); res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ prompt_id: `p${graphs.length}` })); }
       const h = /^\/history\/(p\d+)$/.exec(req.url);
       if (h) { res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ [h[1]]: { status: { status_str: 'success' }, outputs: { 9: { images: [{ filename: `${h[1]}.png`, subfolder: '', type: 'output' }] } } } })); }

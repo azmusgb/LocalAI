@@ -481,3 +481,10 @@ The image's Node must support `node:sqlite` (22.13 or newer); step 6 checks this
 Each SQLite deploy backs up the database separately from the code snapshot. Storage workers run in throwaway
 containers with `--network none`, mounting the data volume explicitly. Details, the JSON rollback boundary
 and the Docker Desktop stopped-container case are in [Storage](STORAGE.md).
+
+
+### Shared GPU ownership and image generation
+
+`LOCALAI_GPU_EXCLUSIVE` defaults to `off`. The Mac and other direct Ollama/ComfyUI clients are outside LocalAI's in-process leases. A model's residency or past LocalAI use does not establish exclusive ownership. On a shared host, image generation will not send model-unload requests, prompt enhancement is skipped with an explanation, and automatic text warmup is disabled. If models remain resident, wait for the owning workload to finish and for the models to expire before retrying. A valid empty inventory is only an observation: direct clients can still contend, so coordinate workloads explicitly. The shared mode also avoids ComfyUI's global interrupt endpoint on timeout.
+
+Set `LOCALAI_GPU_EXCLUSIVE=on` only in an isolated deployment where access controls and service configuration actually prevent other clients (including direct LAN, CLI and proxy clients) from submitting work to both Ollama and ComfyUI during LocalAI's ownership. This setting is an operator assertion, not an access-control mechanism. Do not enable it on the shared Windows/Mac node without first establishing that boundary. It permits coordinated internal model unloading, prompt enhancement and warmup. Verify both modes in controlled acceptance before promotion.

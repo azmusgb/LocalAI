@@ -18,7 +18,7 @@ function plainModelError(e) {
 const ASK_BODY_MAX = 4 * 1024;
 
 function createJournalRoutes(ctx) {
-  const { ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, MODEL, OLLAMA_URL, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, coordinator, fitMessages, journal, json, modelFetchWithTimeout, prints, readBody, runLedger, storageError } = ctx;
+  const { ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, MODEL, OLLAMA_URL, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, coordinator, fitMessages, journal, json, modelFetchWithTimeout, prints, readBody, runLedger, storageError, trackModelUsage, waitForGpu } = ctx;
   // prints: Pi Hub's print list reader (app/pi-hub.js createPiHub().prints), read when a question is about prints and
   // kept nowhere (A28 D2/D3, A29). Without one, a print question says the list can't be read from here.
   async function apiJournal(req, res, urlObj) {
@@ -47,11 +47,18 @@ function createJournalRoutes(ctx) {
   // cloud (amendment A28 D5). Resolves the answer's text; rejects on a timeout, an HTTP error or a reply without text.
   const localTurn = model => async ({ system, prompt }) => {
     const messages = fitMessages([{ role: 'system', content: system }, { role: 'user', content: prompt }], { numCtx: TEXT_NUM_CTX, reserve: ANSWER_RESERVE }).map(({ role, content }) => ({ role, content }));
-    const r = await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, stream: false, keep_alive: TEXT_KEEP_ALIVE, options: { num_ctx: TEXT_NUM_CTX } })
-    }, CHAT_MODEL_TIMEOUT_MS);
-    const raw = await r.text();
+    if (typeof waitForGpu === 'function') await waitForGpu({ timeoutMs: CHAT_MODEL_TIMEOUT_MS });
+    const release = typeof trackModelUsage === 'function' ? await trackModelUsage(model, { timeoutMs: CHAT_MODEL_TIMEOUT_MS }) : () => {};
+    let r, raw;
+    try {
+      r = await modelFetchWithTimeout(`${OLLAMA_URL}/api/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages, stream: false, keep_alive: TEXT_KEEP_ALIVE, options: { num_ctx: TEXT_NUM_CTX } })
+      }, CHAT_MODEL_TIMEOUT_MS);
+      raw = await r.text();
+    } finally {
+      release();
+    }
     if (!r.ok) throw new Error(`Intelligence service HTTP ${r.status}: ${raw.slice(0, 300)}`);
     let content;
     try { content = JSON.parse(raw)?.message?.content; } catch { content = undefined; }

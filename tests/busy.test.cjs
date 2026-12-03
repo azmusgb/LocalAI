@@ -10,7 +10,7 @@ const http = require('node:http');
 const { once } = require('node:events');
 const { Storage } = require('../app/storage');
 const { RunLedger } = require('../app/run-ledger');
-const { activeWork, createInFlight, STALE_MS } = require('../app/busy');
+const { activeWork, createInFlight, summarizeExternal, STALE_MS } = require('../app/busy');
 const { spawnAppServer, stopChild, removeTree } = require('./spawn-server.cjs');
 
 function ledger(t) {
@@ -120,4 +120,66 @@ test('GET /api/busy answers idle, then lists a GridCraft request while it is in 
   assert.equal((await request).status, 200);
   const after = await (await fetch(base + '/api/busy')).json();
   assert.equal(after.busy, false);
+});
+
+test('summarizeExternal distinguishes ComfyUI verified queue activity from Ollama resident-but-unknown state', () => {
+  const ext = summarizeExternal({
+    ollamaPs: { models: [{ name: 'mimo-v2.6:9b-q4_K_M' }] },
+    comfyQueue: { queue_running: [['job-1']], queue_pending: [] }
+  });
+  assert.equal(ext.ollama.state, 'loaded_unknown_activity');
+  assert.equal(ext.ollama.verifiedActive, false);
+  assert.deepEqual(ext.ollama.residentModels, ['mimo-v2.6:9b-q4_K_M']);
+  assert.equal(ext.comfy.state, 'running');
+  assert.equal(ext.comfy.verifiedActive, true);
+  assert.equal(ext.comfy.runningCount, 1);
+
+  const down = summarizeExternal({ ollamaError: 'ECONNREFUSED', comfyError: 'timeout' });
+  assert.equal(down.ollama.state, 'unavailable');
+  assert.equal(down.comfy.state, 'unavailable');
+
+  // activeWork attaches external when provided without conflating resident Ollama models into internal busy=true
+  const combined = activeWork({ runs: [], external: ext });
+  assert.equal(combined.busy, false);
+  assert.equal(combined.external.comfy.runningCount, 1);
+  assert.equal(combined.external.overallState, 'confirmed_external_activity');
+
+  const internal = summarizeExternal({
+    ollamaPs: { models: [{ name: 'qwen3.5:4b-q4_K_M' }] },
+    comfyQueue: { queue_running: [], queue_pending: [] },
+    internalActiveModels: ['qwen3.5:4b-q4_K_M'],
+    internalImageActive: false
+  });
+  assert.equal(internal.overallState, 'confirmed_internal_activity');
+  assert.equal(internal.ollama.state, 'internal_active');
+  assert.equal(internal.ollama.verifiedActive, true);
+  assert.deepEqual(internal.ollama.unknownOwnershipModels, ['qwen3.5:4b-q4_K_M']);
+
+  const residentUnknown = summarizeExternal({
+    ollamaPs: { models: [{ name: 'mimo-v2.6:9b-q4_K_M' }] },
+    comfyQueue: { queue_running: [], queue_pending: [] },
+    internalActiveModels: [],
+    localLoadedModels: [],
+    internalImageActive: false
+  });
+  assert.equal(residentUnknown.overallState, 'resident_activity_unknown');
+  assert.equal(residentUnknown.ollama.state, 'loaded_unknown_activity');
+  assert.deepEqual(residentUnknown.ollama.unknownOwnershipModels, ['mimo-v2.6:9b-q4_K_M']);
+
+  const idle = summarizeExternal({
+    ollamaPs: { models: [] },
+    comfyQueue: { queue_running: [], queue_pending: [] },
+    internalImageActive: false
+  });
+  assert.equal(idle.overallState, 'observed_idle');
+  assert.equal(idle.ollama.state, 'unloaded');
+  assert.equal(idle.comfy.state, 'idle');
+});
+
+test('malformed telemetry is unavailable and historical local use does not establish ownership', () => {
+  const malformed = summarizeExternal({ ollamaPs: {}, comfyQueue: {} });
+  assert.equal(malformed.overallState, 'telemetry_unavailable');
+  const shared = summarizeExternal({ ollamaPs: { models: [{ name: 'same' }] }, localLoadedModels: ['same'], comfyQueue: { queue_running: [], queue_pending: [] } });
+  assert.deepEqual(shared.ollama.unknownOwnershipModels, ['same']);
+  assert.equal(shared.overallState, 'resident_activity_unknown');
 });
