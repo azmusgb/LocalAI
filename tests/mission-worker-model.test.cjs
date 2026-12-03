@@ -66,3 +66,57 @@ test('an uninstalled workers\' model is refused with the installed names', async
   assert.equal(turns.length, 0);
   assert.equal(await orchestrator.checkWorkerModel(CODER), CODER);
 });
+
+test('routeModel ignores naive tag-suffix bias and penalizes weights beyond the configured budget', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-routing-fit-'));
+  const orchestrator = createOrchestrator({
+    dataDir,
+    ollamaUrl: 'http://unused.invalid',
+    defaultModel: 'qwen3.5:4b-q4_K_M',
+    fetchWithTimeout: async () => ({
+      ok: true,
+      json: async () => ({
+        models: [
+          { name: 'qwen3-coder:30b', size: 19 * 1024 * 1024 * 1024, details: { parameter_size: '30.5B' } },
+          { name: 'qwen3:4b-instruct-32k', size: 2.6 * 1024 * 1024 * 1024, details: { parameter_size: '4.0B' } },
+          { name: 'qwen3.5:4b-q4_K_M', size: 2.9 * 1024 * 1024 * 1024, details: { parameter_size: '4.7B' } }
+        ]
+      })
+    }),
+    runLocalModel: async () => 'ok'
+  });
+  t.after(() => { orchestrator.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+
+  const codeRoute = await orchestrator.route('engineering debug code review');
+  assert.equal(codeRoute.model, 'qwen3.5:4b-q4_K_M', 'must not pick 30B VRAM-spilling model or -32k tag suffix over default 4B');
+  const rankedNames = codeRoute.inventory.map(m => m.name);
+  assert.equal(rankedNames.at(-1), 'qwen3-coder:30b');
+});
+
+test('routing distinguishes weight budget from observed runtime and does not exempt an oversized default', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-routing-budget-'));
+  const GiB = 1024 ** 3;
+  const oversized = 'qwen3-coder:30b', small = 'qwen3.5:4b', unknown = 'qwen3:unknown-32k';
+  const orchestrator = createOrchestrator({
+    dataDir, ollamaUrl: 'http://unused.invalid', defaultModel: oversized, modelWeightBudgetBytes: 4 * GiB,
+    fetchWithTimeout: async url => ({ ok: true, json: async () => url.endsWith('/api/ps') ?
+      { models: [{ name: small, digest: 'small', size: 5 * GiB, size_vram: 3 * GiB, context_length: 16384 }] } :
+      { models: [{ name: oversized, size: 6.1 * GiB }, { name: small, digest: 'small', size: 3 * GiB }, { name: unknown }] } }),
+    runLocalModel: async () => 'ok'
+  });
+  t.after(() => { orchestrator.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  const route = await orchestrator.route('engineering code');
+  assert.equal(route.model, small);
+  const byName = Object.fromEntries(route.inventory.map(m => [m.name, m]));
+  assert.equal(byName[oversized].weightFit, 'over_budget');
+  assert.equal(byName[oversized].resourceScore, -50);
+  assert.equal(byName[small].weightFit, 'within_budget');
+  assert.equal(byName[small].observedContext, 16384);
+  assert.equal(byName[small].observedGpuShare, 0.6);
+  assert.equal(byName[unknown].weightFit, 'unknown');
+  assert.equal(byName[unknown].observedContext, null);
+  assert.equal(byName[unknown].observedGpuShare, null);
+  assert.equal(await orchestrator.checkWorkerModel(oversized), oversized, 'explicit selection remains allowed');
+  const manual = await orchestrator.dispatch('Review the code', ['code_analyst'], { workerModel: oversized });
+  assert.equal(manual.workers[0].model, oversized);
+});
