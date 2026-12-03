@@ -31,7 +31,7 @@ function claudeSessionView(s,now){
   return Number.isFinite(t)&&now-t<CLAUDE_LIVE_WINDOW_MS?s:{...s,status:'idle',stale:true};
 }
 function createChanges(ctx) {
-  const { APPROVALS_STORE, APP_VERSION, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, SELF_APP_ROOT, addNotification, approvalStore, childEnv, coordinator, MODEL, fetchWithTimeout, fs, improve, issueStore, json, makeId, notifier, nowIso, objectStore, path, plainText, readBody, recordActivity, release, requireFeature, runEngineeringPlannerModel, safeWorkspacePath, sameOriginJson, saveIssues, saveStore, simpleDiff, spawn, storage, storageError, workspaceRel } = ctx;
+  const { APPROVALS_STORE, APP_VERSION, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, SELF_APP_ROOT, addNotification, approvalStore, childEnv, coordinator, MODEL, fetchWithTimeout, fs, improve, issueStore, json, makeId, notifier, nowIso, objectStore, path, plainText, readBody, recordActivity, release, requireFeature, researchOutcomes, runEngineeringPlannerModel, safeWorkspacePath, sameOriginJson, saveIssues, saveStore, simpleDiff, spawn, storage, storageError, workspaceRel } = ctx;
   // ===== END PRODUCT EVOLUTION PLATFORM ======================================
 
 
@@ -442,14 +442,29 @@ function createChanges(ctx) {
   function decideChange(items,c,decision){
     storage.transaction(()=>{c.status=decision==='approved'?'approved':'rejected';c.updatedAt=nowIso();if(c.approvalId){const approvals=approvalStore();const ai=approvals.findIndex(x=>x.id===c.approvalId);if(ai>=0){approvals[ai].status=decision;approvals[ai].updatedAt=nowIso();saveStore(APPROVALS_STORE,approvals,500)}}saveChanges(items);recordActivity('change',`Change ${decision}`,c.summary,{changeId:c.id});});
   }
+  // Records deterministic ship and rollback outcomes (section 11.8 measures) without blocking change lifecycle writes.
+  function recordShipOutcome(change, outcome, { gateShouldHaveCaught, note = '' } = {}) {
+    if (typeof researchOutcomes?.recordShipOutcome !== 'function' || !change?.id) return;
+    try {
+      researchOutcomes.recordShipOutcome({
+        changeId: change.id,
+        outcome,
+        ...(gateShouldHaveCaught !== undefined ? { gateShouldHaveCaught } : {}),
+        note: String(note || change.summary || change.request || '').slice(0, 300),
+        by: 'code'
+      });
+    } catch (e) {
+      if (e?.status !== 409) console.warn?.(`Research ship outcome skipped for ${change.id}:`, e?.message || e);
+    }
+  }
   async function apiChangeRequestApply(req,res){
     if(!requireFeature(res,13))return;
     try{const b=await readBody(req);const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});const c=items[i];if(c.status!=='approved')return json(res,409,{error:`Change must be approved before apply (${c.status})`});if(c.target==='workspace'){const sourceRoot=safeWorkspacePath(c.root||'');const stageRoot=c.stageRoot;if(!stageRoot||!fs.existsSync(stageRoot))return json(res,409,{error:'Staged change is unavailable; stage it again'});const backups=[];for(const f of c.files){const src=ensureInside(stageRoot,f.path),dst=ensureInside(sourceRoot,f.path);fs.mkdirSync(path.dirname(dst),{recursive:true});if(fs.existsSync(dst)){const backup=`${dst}.localai-${Date.now()}.bak`;fs.copyFileSync(dst,backup);backups.push(workspaceRel(backup))}fs.copyFileSync(src,dst)}c.status='applied';c.appliedAt=nowIso();c.backups=backups;recordActivity('change','Workspace change applied',c.summary,{changeId:c.id,files:c.files.length});}
-      else if(c.shipVia!=='pr'){markChangeForPr(c);}c.updatedAt=nowIso();saveChanges(items);const shipped=c.target==='self'?shipChangeAsPr(c):null;json(res,200,{item:publicChange(c),shipVia:c.target==='self'?'pr':'workspace',improveItemId:shipped?.id||null})}catch(e){storageError(res,e,400)}
+      else if(c.shipVia!=='pr'){markChangeForPr(c);}c.updatedAt=nowIso();saveChanges(items);if(c.target==='workspace'&&c.status==='applied')recordShipOutcome(c,'shipped');const shipped=c.target==='self'?shipChangeAsPr(c):null;json(res,200,{item:publicChange(c),shipVia:c.target==='self'?'pr':'workspace',improveItemId:shipped?.id||null})}catch(e){storageError(res,e,400)}
   }
   async function apiChangeDeployResult(req,res){
     if(!requireFeature(res,13))return;
-    try{const b=await readBody(req);const status=String(b.status||'');if(!['applied','rolled_back','deploy_failed'].includes(status))return json(res,400,{error:'invalid deployment status'});const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});items[i].status=status;items[i].deploymentDetail=String(b.detail||'').slice(0,4000);items[i].updatedAt=nowIso();if(status==='applied')items[i].appliedAt=nowIso();saveChanges(items);recordActivity('change',status==='applied'?'Self-update applied':'Self-update rollback/failure',items[i].summary,{changeId:items[i].id,status});json(res,200,{item:publicChange(items[i])})}catch(e){storageError(res,e,400)}
+    try{const b=await readBody(req);const status=String(b.status||'');if(!['applied','rolled_back','deploy_failed'].includes(status))return json(res,400,{error:'invalid deployment status'});const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});const prevStatus=items[i].status;items[i].status=status;items[i].deploymentDetail=String(b.detail||'').slice(0,4000);items[i].updatedAt=nowIso();if(status==='applied')items[i].appliedAt=nowIso();saveChanges(items);if(status==='applied')recordShipOutcome(items[i],'shipped',{note:items[i].deploymentDetail||items[i].summary});else if(status==='rolled_back'&&prevStatus==='applied')recordShipOutcome(items[i],'reverted',{gateShouldHaveCaught:typeof b.gateShouldHaveCaught==='boolean'?b.gateShouldHaveCaught:true,note:items[i].deploymentDetail||items[i].summary});recordActivity('change',status==='applied'?'Self-update applied':'Self-update rollback/failure',items[i].summary,{changeId:items[i].id,status});json(res,200,{item:publicChange(items[i])})}catch(e){storageError(res,e,400)}
   }
   // ===== END AUTONOMOUS ISSUE DETECTION =======================================
 
