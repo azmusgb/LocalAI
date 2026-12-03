@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$NoRun,
+    [switch]$RecoverOllama,
     [string]$OllamaUrl = 'http://127.0.0.1:11434',
     [string]$AtlasUrl = 'http://127.0.0.1:8765',
     [string]$LocalAIUrl = 'http://127.0.0.1:3080',
@@ -132,7 +133,8 @@ function Ensure-OllamaReady {
     param(
         [string]$Url = $OllamaUrl,
         [int]$GraceSeconds = $OllamaGraceSeconds,
-        [int]$ReadyTimeoutSeconds = $OllamaTimeoutSeconds
+        [int]$ReadyTimeoutSeconds = $OllamaTimeoutSeconds,
+        [switch]$Recover
     )
 
     $tagsUrl = "$Url/api/tags"
@@ -143,40 +145,67 @@ function Ensure-OllamaReady {
         return
     }
 
-    $running = @(Get-RunningOllamaProcesses)
-    if ($running.Count -gt 0) {
-        $pids = ($running | ForEach-Object { "$($_.ProcessName):$($_.Id)" }) -join ', '
-        Write-StackLog "Ollama process already present ($pids); waiting up to ${ReadyTimeoutSeconds}s for $tagsUrl..."
-
+    # The independent Ollama.lnk owns normal logon startup. Never race a delayed shortcut.
+    if (-not $Recover) {
         if (Wait-Http -Url $tagsUrl -TimeoutSeconds $ReadyTimeoutSeconds) {
             Write-StackLog 'Ollama     READY'
             return
         }
-
-        $msg = "Ollama process is running ($pids) but $tagsUrl did not become ready within $($GraceSeconds + $ReadyTimeoutSeconds)s."
+        $msg = "Ollama did not become ready within $($GraceSeconds + $ReadyTimeoutSeconds)s. Check Ollama.lnk; use -RecoverOllama only after coordinated recovery."
         Write-StackLog $msg -Level ERROR
         throw $msg
     }
 
-    $ollamaApp = Resolve-OllamaAppPath
-    if (-not $ollamaApp) {
-        $msg = "Authoritative Ollama launcher ('ollama app.exe') was not found."
-        Write-StackLog $msg -Level ERROR
-        throw $msg
+    # Explicit manual recovery only, after logon and workload ownership are settled.
+    $mutex = [System.Threading.Mutex]::new($false, 'Local\LocalAI.OllamaStartup')
+    $locked = $false
+    try {
+        try { $locked = $mutex.WaitOne([TimeSpan]::FromSeconds([Math]::Max(1, $ReadyTimeoutSeconds))) }
+        catch [System.Threading.AbandonedMutexException] { $locked = $true }
+        if (-not $locked) { throw 'Another Ollama recovery invocation still owns the startup lock.' }
+        if (Test-Http -Url $tagsUrl) {
+            Write-StackLog 'Ollama     READY'
+            return
+        }
+        $running = @(Get-RunningOllamaProcesses)
+        if ($running.Count -gt 0) {
+            $pids = ($running | ForEach-Object { "$($_.ProcessName):$($_.Id)" }) -join ', '
+            Write-StackLog "Ollama process already present ($pids); waiting up to ${ReadyTimeoutSeconds}s for $tagsUrl..."
+
+            if (Wait-Http -Url $tagsUrl -TimeoutSeconds $ReadyTimeoutSeconds) {
+                Write-StackLog 'Ollama     READY'
+                return
+            }
+
+            $msg = "Ollama process is running ($pids) but $tagsUrl did not become ready within $($GraceSeconds + $ReadyTimeoutSeconds)s."
+            Write-StackLog $msg -Level ERROR
+            throw $msg
+        }
+
+        $ollamaApp = Resolve-OllamaAppPath
+        if (-not $ollamaApp) {
+            $msg = "Authoritative Ollama launcher ('ollama app.exe') was not found."
+            Write-StackLog $msg -Level ERROR
+            throw $msg
+        }
+
+        Write-StackLog "Starting authoritative Ollama owner ($ollamaApp)..."
+        Start-Process `
+            -FilePath $ollamaApp `
+            -WorkingDirectory (Split-Path -Parent $ollamaApp) | Out-Null
+
+        if (-not (Wait-Http -Url $tagsUrl -TimeoutSeconds $ReadyTimeoutSeconds)) {
+            $msg = "Ollama ($ollamaApp) did not become ready at $tagsUrl within ${ReadyTimeoutSeconds}s."
+            Write-StackLog $msg -Level ERROR
+            throw $msg
+        }
+
+        Write-StackLog 'Ollama     READY'
     }
-
-    Write-StackLog "Starting authoritative Ollama owner ($ollamaApp)..."
-    Start-Process `
-        -FilePath $ollamaApp `
-        -WorkingDirectory (Split-Path -Parent $ollamaApp) | Out-Null
-
-    if (-not (Wait-Http -Url $tagsUrl -TimeoutSeconds $ReadyTimeoutSeconds)) {
-        $msg = "Ollama ($ollamaApp) did not become ready at $tagsUrl within ${ReadyTimeoutSeconds}s."
-        Write-StackLog $msg -Level ERROR
-        throw $msg
+    finally {
+        if ($locked) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
     }
-
-    Write-StackLog 'Ollama     READY'
 }
 
 function Ensure-AtlasReady {
@@ -223,14 +252,16 @@ function Invoke-LocalAIStackStartup {
     Write-StackLog 'Local AI stack startup'
     Write-StackLog '======================'
 
-    Ensure-OllamaReady
+    Ensure-OllamaReady -Recover:$RecoverOllama
     Ensure-AtlasReady
 
     if (Wait-Http -Url "$LocalAIUrl/healthz" -TimeoutSeconds $LocalAITimeoutSeconds) {
         Write-StackLog 'Local AI   READY'
     }
     else {
-        Write-StackLog 'Local AI is not responding on :3080. Check Docker Desktop.' -Level WARN
+        $msg = 'Local AI is not responding on :3080. Check Docker Desktop.'
+        Write-StackLog $msg -Level ERROR
+        throw $msg
     }
 
     Write-StackLog 'Startup check complete.'

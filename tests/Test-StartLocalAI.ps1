@@ -88,20 +88,27 @@ $script:launchCalls = @()
 $script:waitCalls = 0
 function Get-RunningOllamaProcesses { return @() }
 function Resolve-OllamaAppPath { return 'C:\Fake\Ollama\ollama app.exe' }
+function Test-Http { param([string]$Url) return $false }
 function Wait-Http {
     param([string]$Url, [int]$TimeoutSeconds)
     $script:waitCalls++
     return ($script:waitCalls -ge 2)
 }
-Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2
+Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2 -Recover
 Assert-True ($script:launchCalls.Count -eq 1 -and $script:launchCalls[0] -eq 'C:\Fake\Ollama\ollama app.exe') "Test 5: Must launch authoritative ollama app.exe exactly once"
 $passed++
 
 # Test 6: Ollama stopped and stays down after launch -> throws predictably
 $script:launchCalls = @()
 function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $false }
-Assert-Throws { Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2 } 'did not become ready' "Test 6: Launch timeout must fail predictably"
+Assert-Throws { Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2 -Recover } 'did not become ready' "Test 6: Launch timeout must fail predictably"
 Assert-True ($script:launchCalls.Count -eq 1) "Test 6: Should only attempt launch once"
+$passed++
+
+# Normal startup never races a delayed or missing Ollama.lnk.
+$script:launchCalls = @()
+Assert-Throws { Ensure-OllamaReady -Url 'http://127.0.0.1:11434' -GraceSeconds 1 -ReadyTimeoutSeconds 2 } 'did not become ready' "Logon without Ollama must fail, not launch"
+Assert-True ($script:launchCalls.Count -eq 0) "Normal startup must not start the independent owner"
 $passed++
 
 # Test 7: Atlas already healthy -> 0 task starts
@@ -132,6 +139,13 @@ function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $false }
 Assert-Throws { Ensure-AtlasReady -Url 'http://127.0.0.1:8765' -TaskName 'LocalAI Atlas' -GraceSeconds 1 -ReadyTimeoutSeconds 2 } 'did not become healthy' "Test 9: Unhealthy Atlas must fail predictably"
 $passed++
 
+# A degraded LocalAI endpoint is a failed startup, even if Ollama and Atlas are ready.
+function Ensure-OllamaReady { param([switch]$Recover) }
+function Ensure-AtlasReady {}
+function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $false }
+Assert-Throws { Invoke-LocalAIStackStartup } 'Local AI is not responding' "LocalAI health failure must not return success"
+$passed++
+
 # Test 10: Installer idempotency, partial-install recovery, and uninstall preservation
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("localai-startup-test-" + [Guid]::NewGuid().ToString('N'))
 $tempInstall = Join-Path $tempRoot 'install'
@@ -157,6 +171,11 @@ try {
     $actualHash = (Get-FileHash -LiteralPath $installedScript -Algorithm SHA256).Hash
     Assert-True ($manifest.sha256 -eq $actualHash) "Test 10: Manifest SHA-256 must match installed script"
 
+    Assert-True ($manifest.sourceState -in 'verified', 'modified', 'unverified') "Manifest must disclose source provenance"
+    if ($manifest.sourceState -ne 'verified') {
+        Assert-True ($null -eq $manifest.sourceCommit) "Unverified source cannot claim a commit"
+    }
+
     # Idempotent re-run
     & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup
     $actualHash2 = (Get-FileHash -LiteralPath $installedScript -Algorithm SHA256).Hash
@@ -171,6 +190,31 @@ try {
     Assert-True (Test-Path -LiteralPath $shortcutFile) "Test 10: Installer must recover missing shortcut"
     $manifest3 = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
     Assert-True ($manifest3.sha256 -eq $actualHash) "Test 10: Installer must repair corrupt manifest"
+
+    # A copied source outside Git must not claim any commit.
+    $fixtureRepo = Join-Path $tempRoot 'fixture-repo'
+    $fixtureSource = Join-Path $fixtureRepo 'host\windows-stack'
+    New-Item -ItemType Directory -Force -Path $fixtureSource | Out-Null
+    Copy-Item -LiteralPath $ScriptPath, $InstallerPath -Destination $fixtureSource
+    $fixtureInstaller = Join-Path $fixtureSource 'Install-LocalAI-Startup.ps1'
+    $fixtureScript = Join-Path $fixtureSource 'Start-LocalAI.ps1'
+    & $fixtureInstaller -InstallDir $tempInstall -StartupDir $tempStartup -SkipShortcut
+    $unverified = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    Assert-True ($unverified.sourceState -eq 'unverified' -and $null -eq $unverified.sourceCommit) "Source without Git must not claim a commit"
+
+    & git -C $fixtureRepo init --quiet
+    Assert-True ($LASTEXITCODE -eq 0) "Fixture Git initialization"
+    & git -C $fixtureRepo add host
+    Assert-True ($LASTEXITCODE -eq 0) "Fixture Git add"
+    & git -C $fixtureRepo -c user.name=LocalAI-Test -c user.email=localai-test@example.invalid -c commit.gpgsign=false commit --quiet -m fixture
+    Assert-True ($LASTEXITCODE -eq 0) "Fixture Git commit"
+    & $fixtureInstaller -InstallDir $tempInstall -StartupDir $tempStartup -SkipShortcut
+    $verified = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    Assert-True ($verified.sourceState -eq 'verified' -and $verified.sourceCommit -match '^[0-9a-f]{40}$') "Committed bytes must be attributed to their commit"
+    Add-Content -LiteralPath $fixtureScript -Value '# local test modification'
+    & $fixtureInstaller -InstallDir $tempInstall -StartupDir $tempStartup -SkipShortcut
+    $modified = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    Assert-True ($modified.sourceState -eq 'modified' -and $null -eq $modified.sourceCommit) "Modified bytes must not claim the old commit"
 
     # Uninstall removes only startup registration and preserves unrelated host files
     & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup -Uninstall

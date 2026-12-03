@@ -7,7 +7,7 @@ Authoritative startup and lifecycle ownership on the Windows host:
 | **Ollama** | `Ollama.lnk` -> `ollama app.exe` | `[::]:11434` (firewall-restricted to host/Mac/WSL2) | Manages `ollama.exe serve`, GPU acceleration, rotating logs, and updates. Never spawn raw `ollama.exe serve` directly. |
 | **Atlas Intelligence** | `LocalAI Atlas` scheduled task | `http://127.0.0.1:8765/health` | Runs from `C:\LocalAI\atlas` with `RestartCount=5`. Never launch a second copy on `0.0.0.0`. |
 | **LocalAI Appliance** | Docker Compose (`local-ai-appliance`, `local-ai-https`) | `http://127.0.0.1:3080/healthz`, Caddy `:80/:443` | Managed by Docker Desktop (`LocalAI-DockerDesktop`) and `LocalAI Safe Deploy`. |
-| **Startup Coordinator** | `Local AI Stack.lnk` -> `Start-LocalAI.ps1` | Bounded readiness & recovery | Waits idempotently for `Ollama` and `LocalAI Atlas`; recovers via `ollama app.exe` or `Start-ScheduledTask` only if stopped. |
+| **Startup Coordinator** | `Local AI Stack.lnk` -> `Start-LocalAI.ps1` | Bounded readiness & recovery | Waits for the independent `Ollama.lnk` and Atlas task at logon. Explicit coordinated `-RecoverOllama` uses the app launcher under a named mutex; Atlas recovery uses its scheduled task. |
 
 ## Installation & Traceability
 
@@ -17,7 +17,9 @@ Install or update the host startup script from a reviewed checkout:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\host\windows-stack\Install-LocalAI-Startup.ps1
 ```
 
-This copies `host/windows-stack/Start-LocalAI.ps1` to `C:\LocalAI\Start-LocalAI.ps1`, updates `Local AI Stack.lnk` in the user Startup folder, and records the source revision and SHA-256 hash in `C:\LocalAI\.deploy\startup-script.json`.
+This copies `host/windows-stack/Start-LocalAI.ps1` to `C:\LocalAI\Start-LocalAI.ps1`, updates `Local AI Stack.lnk` in the user Startup folder, and records the source revision (only if the installed bytes match the Git blob), source verification state and SHA-256 hash in `C:\LocalAI\.deploy\startup-script.json`.
+
+Normal logon never launches Ollama independently of its own shortcut. If that shortcut fails, startup returns an error. For manual recovery, after confirming logon is complete and workloads are released, run `Start-LocalAI.ps1 -RecoverOllama`. The recovery mutex serializes coordinator invocations; it cannot serialize an independently launched shortcut or other manual launcher. A LocalAI health failure also returns a nonzero exit. Treat `modified` or `unverified` installer provenance as not release-accepted.
 
 ## Regression Tests
 
@@ -36,4 +38,4 @@ Execute only during a coordinated window when the Mac (`10.0.0.82`) is not runni
 5. **Atlas & LocalAI Health**: Verify `http://127.0.0.1:8765/health`, `http://127.0.0.1:3080/healthz`, `http://127.0.0.1:3080/api/atlas/summary`, and Caddy HTTPS (`https://localhost/api/atlas/summary`, `https://10.0.0.81/api/atlas/summary`).
 6. **Docker Startup**: Verify all `local-ai-*` containers report `healthy` in `docker ps`.
 7. **Authorized Mac Connectivity**: From `10.0.0.82`, verify `http://10.0.0.81:11434/api/tags` succeeds and unauthorized LAN clients remain blocked by Windows Firewall (`Ollama - Mac and this PC only`).
-8. **Scheduled-Task & Authoritative Recovery**: Stop `LocalAI Atlas` (`Stop-ScheduledTask`) and exit `ollama app.exe` (with empty GPU queue), run `C:\LocalAI\Start-LocalAI.ps1`, and confirm recovery via `ollama app.exe` and `Start-ScheduledTask -TaskName 'LocalAI Atlas'` with no duplicate processes.
+8. **Scheduled-Task & Authoritative Recovery**: Stop `LocalAI Atlas` (`Stop-ScheduledTask`) and exit `ollama app.exe` (with empty GPU queue), run `C:\LocalAI\Start-LocalAI.ps1 -RecoverOllama` only after confirming logon and compute handoff, and confirm recovery via `ollama app.exe` and `Start-ScheduledTask -TaskName 'LocalAI Atlas'` with no duplicate processes.

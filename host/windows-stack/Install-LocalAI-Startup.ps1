@@ -36,21 +36,39 @@ if ($PSCmdlet.ShouldProcess($TargetScript, 'Install Start-LocalAI.ps1')) {
     Copy-Item -LiteralPath $SourceScript -Destination $TargetScript -Force
 
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
-    $commit = ''
+    $commit = $null
+    $sourceState = 'unverified'
+    $relativeSource = 'host/windows-stack/Start-LocalAI.ps1'
+    $pref = $ErrorActionPreference
     try {
-        $pref = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        $commit = ([string](git -C $RepoRoot rev-parse HEAD 2>$null)).Trim()
-        $ErrorActionPreference = $pref
+        $head = ([string](& git -C $RepoRoot rev-parse HEAD 2>$null)).Trim()
+        if ($LASTEXITCODE -eq 0 -and $head -match '^[0-9a-f]{40}$') {
+            $expected = ([string](& git -C $RepoRoot rev-parse ("${head}:${relativeSource}") 2>$null)).Trim()
+            if ($LASTEXITCODE -eq 0 -and $expected -match '^[0-9a-f]{40}$') {
+                # Compare the installed bytes using the source path's Git filters.
+                $actual = ([string](& git -C $RepoRoot hash-object "--path=$relativeSource" $TargetScript 2>$null)).Trim()
+                if ($LASTEXITCODE -eq 0 -and $actual -match '^[0-9a-f]{40}$') {
+                    if ($actual -eq $expected) { $commit = $head; $sourceState = 'verified' }
+                    else { $sourceState = 'modified' }
+                }
+            }
+        }
     }
     catch {
-        $commit = ''
+        $commit = $null
+        $sourceState = 'unverified'
+    }
+    finally { $ErrorActionPreference = $pref }
+    if ($sourceState -ne 'verified') {
+        Write-Warning "Installed script source is $sourceState; no Git commit will be attributed to these bytes."
     }
 
     $hash = (Get-FileHash -LiteralPath $TargetScript -Algorithm SHA256).Hash
     $manifest = [ordered]@{
         sourcePath   = 'host/windows-stack/Start-LocalAI.ps1'
-        sourceCommit = $(if ($commit) { $commit } else { $null })
+        sourceCommit = $commit
+        sourceState  = $sourceState
         installedAt  = (Get-Date).ToString('o')
         sha256       = $hash
     } | ConvertTo-Json -Depth 3
