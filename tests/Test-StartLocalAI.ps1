@@ -132,11 +132,20 @@ function Wait-Http { param([string]$Url, [int]$TimeoutSeconds) return $false }
 Assert-Throws { Ensure-AtlasReady -Url 'http://127.0.0.1:8765' -TaskName 'LocalAI Atlas' -GraceSeconds 1 -ReadyTimeoutSeconds 2 } 'did not become healthy' "Test 9: Unhealthy Atlas must fail predictably"
 $passed++
 
-# Test 10: Installer copies script, records commit/SHA manifest, creates shortcut, and uninstalls cleanly
+# Test 10: Installer idempotency, partial-install recovery, and uninstall preservation
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("localai-startup-test-" + [Guid]::NewGuid().ToString('N'))
 $tempInstall = Join-Path $tempRoot 'install'
 $tempStartup = Join-Path $tempRoot 'startup'
 try {
+    New-Item -ItemType Directory -Force -Path $tempInstall, $tempStartup | Out-Null
+    # Seed unrelated host configuration that must never be touched by install or uninstall
+    $unrelatedLog = Join-Path $tempInstall 'logs\keep.txt'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $unrelatedLog) | Out-Null
+    [System.IO.File]::WriteAllText($unrelatedLog, 'unrelated-log', [System.Text.UTF8Encoding]::new($false))
+    $unrelatedLink = Join-Path $tempStartup 'Ollama.lnk'
+    [System.IO.File]::WriteAllText($unrelatedLink, 'unrelated-shortcut', [System.Text.UTF8Encoding]::new($false))
+
+    # Fresh install
     & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup
     $installedScript = Join-Path $tempInstall 'Start-LocalAI.ps1'
     $manifestFile = Join-Path $tempInstall '.deploy\startup-script.json'
@@ -148,9 +157,27 @@ try {
     $actualHash = (Get-FileHash -LiteralPath $installedScript -Algorithm SHA256).Hash
     Assert-True ($manifest.sha256 -eq $actualHash) "Test 10: Manifest SHA-256 must match installed script"
 
+    # Idempotent re-run
+    & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup
+    $actualHash2 = (Get-FileHash -LiteralPath $installedScript -Algorithm SHA256).Hash
+    $manifest2 = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    Assert-True ($actualHash2 -eq $actualHash -and $manifest2.sha256 -eq $actualHash2) "Test 10: Re-running installer must be idempotent"
+
+    # Partial installation recovery (deleted script + corrupt manifest + missing shortcut)
+    Remove-Item -LiteralPath $installedScript, $shortcutFile -Force
+    [System.IO.File]::WriteAllText($manifestFile, '{corrupt', [System.Text.UTF8Encoding]::new($false))
+    & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup
+    Assert-True (Test-Path -LiteralPath $installedScript) "Test 10: Installer must recover deleted Start-LocalAI.ps1"
+    Assert-True (Test-Path -LiteralPath $shortcutFile) "Test 10: Installer must recover missing shortcut"
+    $manifest3 = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    Assert-True ($manifest3.sha256 -eq $actualHash) "Test 10: Installer must repair corrupt manifest"
+
+    # Uninstall removes only startup registration and preserves unrelated host files
     & $InstallerPath -InstallDir $tempInstall -StartupDir $tempStartup -Uninstall
     Assert-True (-not (Test-Path -LiteralPath $shortcutFile)) "Test 10: Uninstall must remove shortcut"
     Assert-True (-not (Test-Path -LiteralPath $manifestFile)) "Test 10: Uninstall must remove manifest"
+    Assert-True (Test-Path -LiteralPath $unrelatedLink) "Test 10: Uninstall must preserve unrelated startup shortcuts (Ollama.lnk)"
+    Assert-True (Test-Path -LiteralPath $unrelatedLog) "Test 10: Uninstall must preserve unrelated host logs/config"
     $passed++
 }
 finally {
