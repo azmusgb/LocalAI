@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnAppServer } = require('./spawn-server.cjs');
+const { spawnAppServer, stopChild, removeTree } = require('./spawn-server.cjs');
 const { HUB_FRAME_ORIGINS, FRAME_POLICY } = require('../app/server/framing');
 const framed = require('../app/public/framed');
 const askContext = require('../app/public/ask-context');
@@ -23,7 +23,7 @@ test('the frame policy names self and the two Pi Hub origins, the same list fram
 test('every response carries the frame policy: the page, an API, a missing file and a refused host', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-framing-'));
   const { child, ready } = spawnAppServer({ env: { DATA_DIR: dir, WORKSPACE_ROOT: dir } });
-  t.after(() => child.kill());
+  t.after(async () => { await stopChild(child); removeTree(dir); });
   const base = await ready;
   for (const [p, headers] of [['/', {}], ['/healthz', {}], ['/no-such-file.js', {}], ['/healthz', { Host: 'not-an-allowed-host.example' }]]) {
     const r = await fetch(base + p, { headers });

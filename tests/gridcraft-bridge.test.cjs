@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
+const { stopChild, removeTree } = require('./spawn-server.cjs');
 
 const bridge = path.resolve(__dirname, '../host/gridcraft-bridge.py');
 const python = ['python3', 'python'].find(cmd => spawnSync(cmd, ['--version']).status === 0);
@@ -79,7 +80,7 @@ else:
   const port = await new Promise(res => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
   const child = spawn(python, ['-I', bridge], { env: { ...process.env, GRIDCRAFT_BRIDGE_PORT: String(port), GRIDCRAFT_CONTROL_PORT: String(control.address().port), GRIDCRAFT_AGENT_PYTHON: spawnSync(python, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim(), GRIDCRAFT_AGENT_SCRIPT: path.join(dir, 'agent.py'), GRIDCRAFT_AGENT_DIR: dir, GRIDCRAFT_WORKBOOK: path.join(dir, 'Books', 'Q.xlsx'), GRIDCRAFT_WORKBOOKS_DIR: '' } });
   let log = ''; child.stderr.on('data', c => log += c); child.stdout.on('data', c => log += c);
-  t.after(() => { child.kill(); control.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { await stopChild(child); control.close(); removeTree(dir); });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; ; i++) { try { await fetch(base + '/health'); break; } catch { if (i > 100) throw new Error(log); await new Promise(r => setTimeout(r, 100)); } }
   const post = (p, body) => fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -287,7 +288,7 @@ print(json.dumps({'ok': True, 'undoTop': ['Set Values', 'Enter Cell'], 'dirty': 
   const port = await new Promise(res => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
   const child = spawn(python, ['-I', bridge], { env: { ...process.env, GRIDCRAFT_RUN_TIMEOUT: '2', GRIDCRAFT_BRIDGE_PORT: String(port), GRIDCRAFT_CONTROL_PORT: String(control.address().port), GRIDCRAFT_AGENT_PYTHON: spawnSync(python, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim(), GRIDCRAFT_AGENT_SCRIPT: path.join(dir, 'agent.py'), GRIDCRAFT_AGENT_DIR: dir } });
   let log = ''; child.stderr.on('data', c => log += c); child.stdout.on('data', c => log += c);
-  t.after(() => { child.kill(); control.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { await stopChild(child); control.close(); removeTree(dir); });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; ; i++) { try { await fetch(base + '/health'); break; } catch { if (i > 100) throw new Error(log); await new Promise(r => setTimeout(r, 100)); } }
   const r = await fetch(base + '/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'x', mode: 'review' }) });
@@ -362,7 +363,7 @@ test('the bridge starts its new version by itself once an update changed its cod
   const port = await new Promise(res => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
   const child = spawn(python, ['-I', bridge], { env: { ...process.env, GRIDCRAFT_BRIDGE_RELOAD_EVERY: '0.3', GRIDCRAFT_BRIDGE_PORT: String(port), GRIDCRAFT_CONTROL_PORT: '9', GRIDCRAFT_AGENT_SCRIPT: path.join(dir, 'agent.py'), GRIDCRAFT_AGENT_DIR: dir }, stdio: 'ignore' });
   const pids = new Set();
-  t.after(() => { for (const pid of pids) { try { process.kill(pid); } catch { /* gone */ } } child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => { for (const pid of pids) { try { process.kill(pid); } catch { /* gone */ } } await stopChild(child); removeTree(dir); });
   const base = `http://127.0.0.1:${port}`;
   const health = async () => { for (let i = 0; i < 100; i++) { try { const h = await (await fetch(base + '/health')).json(); pids.add(h.pid); return h; } catch { await new Promise(r => setTimeout(r, 100)); } } throw new Error('no bridge'); };
   const first = await health();

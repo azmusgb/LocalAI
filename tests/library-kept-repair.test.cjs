@@ -7,21 +7,27 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { once } = require('node:events');
 const { Storage } = require('../app/storage');
 const { RunLedger } = require('../app/run-ledger');
 const { splitKept, staysInLibrary } = require('../app/library-threads');
-const { spawnAppServer } = require('./spawn-server.cjs');
+const { spawnAppServer, stopChild, removeTree } = require('./spawn-server.cjs');
 
 const off = 'http://127.0.0.1:9';
 const ENV = { OLLAMA_URL: off, SEARXNG_URL: off, COMFY_URL: off, N8N_URL: off, PROXY_URL: off, MAC_AI_HOME_URL: off, MAC_DSH_URL: off };
-async function boot(t, dataDir) {
-  const { child, ready } = spawnAppServer({ env: { ...ENV, DATA_DIR: dataDir, WORKSPACE_ROOT: dataDir } });
-  t.after(() => child.kill());
-  const base = await ready;
-  return { base, stop: async () => { if (child.exitCode === null) { child.kill(); await once(child, 'exit'); } } };
+function workspace(t) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-kept-'));
+  const children = [];
+  t.after(async () => {
+    for (const child of children) await stopChild(child);
+    removeTree(dataDir);
+  });
+  return { dataDir, children };
 }
-const tempDir = t => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-kept-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
+async function boot({ dataDir, children }) {
+  const { child, ready } = spawnAppServer({ env: { ...ENV, DATA_DIR: dataDir, WORKSPACE_ROOT: dataDir } });
+  children.push(child);
+  return { base: await ready, stop: () => stopChild(child) };
+}
 function withStorage(dataDir, fn) { const s = new Storage({ dataDir }); try { return fn(s); } finally { s.close(); } }
 const get = async (base, p) => (await fetch(base + p)).json();
 const item = (id, kind, extra = {}) => ({ id, kind, title: id, summary: '', createdAt: '2026-10-01T00:00:00.000Z', pinned: false, meta: {}, data: {}, ...extra });
@@ -67,9 +73,9 @@ test('staysInLibrary: kept, pinned and project chats stay; auto-saved chats and 
 });
 
 test('repair:library-kept-v1 moves auto-saved chats out of Library, keeps the rest, backs them up and runs once', async t => {
-  const dataDir = tempDir(t);
+  const fixture = workspace(t), { dataDir } = fixture;
   const runs = seed(dataDir);
-  let server = await boot(t, dataDir);
+  let server = await boot(fixture);
 
   const lib = (await get(server.base, '/api/library')).items.map(i => i.id).sort();
   assert.deepEqual(lib, ['filed-run', 'image', 'kept', 'pinned', 'pinned-run', 'project']);
@@ -95,7 +101,7 @@ test('repair:library-kept-v1 moves auto-saved chats out of Library, keeps the re
   assert.deepEqual(backup.ids.sort(), ['auto', 'legacy', 'long', 'research']);
   assert.equal(backup.items.find(i => i.id === 'long').data.turns[runs.long.id], LONG);
 
-  server = await boot(t, dataDir);
+  server = await boot(fixture);
   assert.ok((await get(server.base, '/api/library')).items.some(i => i.id === 'later-auto'), 'a second start does nothing');
   assert.equal((await get(server.base, '/api/activity')).items.filter(a => /^Library: /.test(a.title)).length, 1);
   await server.stop();
@@ -103,8 +109,8 @@ test('repair:library-kept-v1 moves auto-saved chats out of Library, keeps the re
 });
 
 test('repair:library-kept-v1 on a fresh install: nothing to move, no Audit line, no backup', async t => {
-  const dataDir = tempDir(t);
-  const server = await boot(t, dataDir);
+  const fixture = workspace(t), { dataDir } = fixture;
+  const server = await boot(fixture);
   assert.deepEqual((await get(server.base, '/api/library')).items, []);
   assert.equal((await get(server.base, '/api/activity')).items.filter(a => /^Library: /.test(a.title)).length, 0);
   await server.stop();

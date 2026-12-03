@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { addAxe } from './axe-helper.mjs';
 
-const { spawnAppServer } = createRequire(import.meta.url)('./spawn-server.cjs');
+const { spawnAppServer, stopChild, removeTree } = createRequire(import.meta.url)('./spawn-server.cjs');
 const axePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'vendor', 'axe.min.js');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'];
 const shots = process.env.SHOTS || '';
@@ -27,10 +27,13 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-routing-ui-'));
 const off = 'http://127.0.0.1:9';
 // A stand-in Ollama so Chat is available (its gate reads the model list); the chat itself is caught in the browser.
 const ollama = http.createServer((req, res) => { req.resume(); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(req.url === '/api/tags' ? { models: [{ name: 'qwen3:4b-instruct-32k', size: 1 }] } : req.url === '/api/ps' ? { models: [] } : { version: '0.0.0' })); });
+let child, browser;
+try {
 ollama.listen(0, '127.0.0.1'); await once(ollama, 'listening');
-const { child, ready } = spawnAppServer({ env: { DATA_DIR: dataDir, WORKSPACE_ROOT: dataDir, OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`, MODEL: 'qwen3:4b-instruct-32k', SEARXNG_URL: off, COMFY_URL: off, N8N_URL: off, PROXY_URL: off, GRIDCRAFT_URL: off, MAC_AI_HOME_URL: off, MAC_DSH_URL: off, LOCALAI_WORKSHOP_URL: off, LOCALAI_GROQ_API_KEY: KEY, LOCALAI_GROQ_URL: off, LOCALAI_CEREBRAS_API_KEY: '' } });
-const base = await ready;
-const browser = await chromium.launch();
+const server = spawnAppServer({ env: { DATA_DIR: dataDir, WORKSPACE_ROOT: dataDir, OLLAMA_URL: `http://127.0.0.1:${ollama.address().port}`, MODEL: 'qwen3:4b-instruct-32k', SEARXNG_URL: off, COMFY_URL: off, N8N_URL: off, PROXY_URL: off, GRIDCRAFT_URL: off, MAC_AI_HOME_URL: off, MAC_DSH_URL: off, LOCALAI_WORKSHOP_URL: off, LOCALAI_GROQ_API_KEY: KEY, LOCALAI_GROQ_URL: off, LOCALAI_CEREBRAS_API_KEY: '' } });
+child = server.child;
+const base = await server.ready;
+browser = await chromium.launch();
 
 // A finished research run whose answer came from Groq, for the run view.
 const RUN = { id: 'run-cloud-ui', type: 'research', threadId: 'run-cloud-ui', title: 'Compare PETG and ASA', status: 'completed', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -38,7 +41,6 @@ const RUN = { id: 'run-cloud-ui', type: 'research', threadId: 'run-cloud-ui', ti
   meta: { route: { provider: 'groq', model: 'llama-3.3-70b-versatile', class: 'shareable', why: 'Not private: research about public topics' } },
   card: { kind: 'research', icon: 'globe', title: 'Compare PETG and ASA', summary: 'ASA resists UV better.', badge: { label: 'Done', tone: 'good' }, preview: null, action: { label: 'Open' }, approval: null, view: 'ask', route: { text: 'Answered by Llama 3.3 70B · Groq', why: 'Not private: research about public topics' } } };
 
-try {
   for (const [name, viewport] of [['phone', { width: 390, height: 844 }], ['desktop', { width: 1280, height: 900 }]]) {
     const page = await browser.newPage({ serviceWorkers: 'block', viewport });
     const errors = []; page.on('pageerror', e => errors.push(e.message));
@@ -133,9 +135,19 @@ try {
     await page.close();
   }
 } finally {
-  await browser.close();
-  child.kill();
-  ollama.close();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  try {
+    await browser?.close();
+  } finally {
+    try {
+      await stopChild(child);
+      removeTree(dataDir);
+    } finally {
+      if (ollama.listening) {
+        const closed = new Promise((resolve, reject) => ollama.close(err => err ? reject(err) : resolve()));
+        ollama.closeAllConnections?.();
+        await closed;
+      }
+    }
+  }
 }
 if (failed) { console.log(`${failed} failed`); process.exit(1); }
