@@ -207,9 +207,9 @@ try {
         $ErrorActionPreference = 'Continue'
         & git -C $fixtureRepo init --quiet
         Assert-True ($LASTEXITCODE -eq 0) "Fixture Git initialization"
-        & git -C $fixtureRepo -c core.autocrlf=false add host
+        & git -C $fixtureRepo add host
         Assert-True ($LASTEXITCODE -eq 0) "Fixture Git add"
-        & git -C $fixtureRepo -c core.autocrlf=false -c user.name=LocalAI-Test -c user.email=localai-test@example.invalid -c commit.gpgsign=false commit --quiet -m fixture
+        & git -C $fixtureRepo -c user.name=LocalAI-Test -c user.email=localai-test@example.invalid -c commit.gpgsign=false commit --quiet -m fixture
         Assert-True ($LASTEXITCODE -eq 0) "Fixture Git commit"
     }
     finally { $ErrorActionPreference = $gitPref }
