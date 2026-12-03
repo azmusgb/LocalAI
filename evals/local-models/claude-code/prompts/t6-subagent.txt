@@ -1,0 +1,1 @@
+Use a subagent (the Task/Agent tool) to list every function defined in this repo with its file, then report the list.
