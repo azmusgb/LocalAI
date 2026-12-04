@@ -1,0 +1,41 @@
+name: ci
+
+# The portable part of `npm run ci` (scripts/local-ci.mjs) on a hosted runner (A43 T1): the same commands, no second
+# framework. No deploy, no secrets, no signing: this workflow can only read the repository.
+# Not here: the browser suites (tests/*-ui.mjs), and the PowerShell steps (syntax check, deploy validator, which need
+# Windows or pwsh). Local CI (`npm run ci`, `npm run ship`) stays the gate that releases; see the PR that added this.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Only a superseded pull-request run is cancelled: a push to main must finish, or that commit has no result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The appliance runs node:22-alpine (deploy/stack/compose.yml); package.json engines: node >=22.13.0. The latest 22.x,
+      # so a pass is against what the container runs.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      # The committed package-lock.json, as local CI installs it.
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+      # Unit and contract tests: all tests/*.test.cjs, needing nothing running.
+      - run: npm test
+      - run: python3 -m py_compile host/gridcraft-bridge.py host/gridcraft-agent/gridcraft_ai.py
+      - run: "! find app -type f \\( -name '*.pem' -o -name '*.key' -o -name '*.pfx' -o -name '*.p12' -o -name '.env' \\) | grep ."
+      # Warn-only unless KIT_DRIFT_ENFORCE=1, as in local CI.
+      - run: node scripts/kit-drift.mjs
+      - run: node app/public/ui/literals.mjs app/public
