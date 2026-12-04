@@ -6,8 +6,7 @@ name: ci
 # releases, and Windows runtime acceptance is not replaced by anything here.
 # Not here: the PowerShell steps (syntax check, deploy validator: Windows/pwsh), the kit drift step (it clones the private
 # appliance-ui repo, which a credential-less runner cannot do, so it would pass without checking anything), the
-# timing and pixel suites (perf-ui, visual-ui: they run alone on a quiet local machine), the local retry of a flaky
-# suite, and anything that needs the appliance, its GPU, Workshop display or real providers.
+# timing and pixel suites (perf-ui, visual-ui: they run alone on a quiet local machine), and anything that needs the appliance, its GPU, Workshop display or real providers.
 on:
   pull_request:
   push:
@@ -114,14 +113,33 @@ jobs:
             sleep 1
           done
           echo "the server did not become ready"; cat "$d/server.log"; exit 1
+      # As local CI does: a suite that fails is run once more on its own against the same server. If it passes the shard is
+      # green and the summary says which suite needed the retry, so a flake stays visible; a second failure is red.
       - name: Browser suites, shard ${{ matrix.shard }} of 3
+        env:
+          LOCALAI_URL: http://127.0.0.1:3180
         run: |
           set -o pipefail
-          LOCALAI_URL=http://127.0.0.1:3180 node tests/run-browser.mjs --shard ${{ matrix.shard }}/3 2>&1 | tee "$DATA/browser.log"
+          node tests/run-browser.mjs --shard ${{ matrix.shard }}/3 2>&1 | tee "$DATA/browser.log" && exit 0
+          failed=$(grep -oE 'failed: .*$' "$DATA/browser.log" | tail -n 1 | sed 's/^failed: //; s/,/ /g')
+          if [ -z "$failed" ]; then echo "no failed suite named (see the log)"; exit 1; fi
+          retried=""
+          for suite in $failed; do
+            echo "=== retry $suite"
+            if node tests/run-browser.mjs "$suite" 2>&1 | tee -a "$DATA/browser.log"; then
+              retried="$retried $suite"
+            else
+              echo "$suite failed twice" >> "$DATA/still-failing"
+            fi
+          done
+          if [ -n "$retried" ]; then
+            { echo "### Browser shard ${{ matrix.shard }}: passed on retry"; echo '```'; echo "$retried"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [ ! -e "$DATA/still-failing" ]
       - name: Failed suites
         if: failure()
         run: |
-          { echo "### Failed browser suites, shard ${{ matrix.shard }}"; echo '```'; grep -E '^--- .*FAILED|failed:' "$DATA/browser.log" || echo "none named (see the log)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### Failed browser suites, shard ${{ matrix.shard }}"; echo '```'; cat "$DATA/still-failing" 2>/dev/null || grep -E '^--- .*FAILED|failed:' "$DATA/browser.log" || echo "none named (see the log)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
