@@ -1,9 +1,13 @@
 name: ci
 
-# The portable part of `npm run ci` (scripts/local-ci.mjs) on a hosted runner (A43 T1): the same commands, no second
-# framework. No deploy, no secrets, no signing: this workflow can only read the repository.
-# Not here: the browser suites (tests/*-ui.mjs), and the PowerShell steps (syntax check, deploy validator, which need
-# Windows or pwsh). Local CI (`npm run ci`, `npm run ship`) stays the gate that releases; see the PR that added this.
+# The portable part of `npm run ci` (scripts/local-ci.mjs) on hosted runners (A43 T1): the same commands and the same
+# browser runner (tests/run-browser.mjs --shard), no second framework. No deploy, no secrets, no signing: this workflow
+# can only read the repository. It is additive: local CI (`npm run ci`, `npm run ship`) stays the gate that merges and
+# releases, and Windows runtime acceptance is not replaced by anything here.
+# Not here: the PowerShell steps (syntax check, deploy validator: Windows/pwsh), the kit drift step (it clones the private
+# appliance-ui repo, which a credential-less runner cannot do, so it would pass without checking anything), the
+# timing and pixel suites (perf-ui, visual-ui: they run alone on a quiet local machine), the local retry of a flaky
+# suite, and anything that needs the appliance, its GPU, Workshop display or real providers.
 on:
   pull_request:
   push:
@@ -25,17 +29,105 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Two commits, so a pull request's merge commit can be compared with its base (the contract guard below).
+          fetch-depth: 2
       # The appliance runs node:22-alpine (deploy/stack/compose.yml); package.json engines: node >=22.13.0. The latest 22.x,
       # so a pass is against what the container runs.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
-      # The committed package-lock.json, as local CI installs it.
+      # The committed package-lock.json, as local CI installs it (devDependencies included, so eslint and stylelint run).
       - run: npm ci --no-audit --no-fund --ignore-scripts
-      # Unit and contract tests: all tests/*.test.cjs, needing nothing running.
-      - run: npm test
+      # "JavaScript syntax" in local CI: every .js/.mjs/.cjs in app, app/public and tests.
+      - run: |
+          set -e
+          for f in app/*.js app/*.mjs app/*.cjs app/public/*.js app/public/*.mjs app/public/*.cjs tests/*.mjs tests/*.cjs; do
+            [ -e "$f" ] && node --check "$f"
+          done
+          echo "node --check: ok"
+      # "Evolution Contract Guard" in local CI: a pull request that cites `contract: ctr-...` must not touch evals/. The body
+      # arrives through the environment, never interpolated into the script. HEAD^1 of the merge commit is the base.
+      - if: github.event_name == 'pull_request'
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          contract=$(printf '%s' "$PR_BODY" | grep -oiE 'contract:[[:space:]]*ctr-[a-zA-Z0-9-]+' | head -n 1 || true)
+          if [ -z "$contract" ]; then echo "no contract cited"; exit 0; fi
+          if git diff --name-only HEAD^1 HEAD | grep -q '^evals/'; then
+            echo "FAILED: the PR cites $contract but modifies benchmark suite files in evals/"
+            exit 1
+          fi
+          echo "$contract cited; evals/ untouched"
+      # Unit and contract tests: all tests/*.test.cjs, needing nothing running. The full output is kept as an artifact and
+      # the failing test names are printed to the run summary, so a red run can be read without the log.
+      - name: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee npm-test.log
+      - name: Failing tests
+        if: failure()
+        run: |
+          { echo "### Failing unit tests"; echo '```'; grep -E '^(not ok|\s*✖)' npm-test.log | sort -u | grep -v '# TODO' | head -n 60 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Test counts
+        if: always()
+        run: |
+          { echo "### npm test"; echo '```'; grep -E '^(#|ℹ) (tests|pass|fail|skipped|cancelled)' npm-test.log || echo "no summary (see the log)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - run: python3 -m py_compile host/gridcraft-bridge.py host/gridcraft-agent/gridcraft_ai.py
       - run: "! find app -type f \\( -name '*.pem' -o -name '*.key' -o -name '*.pfx' -o -name '*.p12' -o -name '.env' \\) | grep ."
-      # Warn-only unless KIT_DRIFT_ENFORCE=1, as in local CI.
-      - run: node scripts/kit-drift.mjs
       - run: node app/public/ui/literals.mjs app/public
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: portable-logs
+          path: npm-test.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The browser suites (tests/*-ui.mjs) in three shards, as local CI splits them: run-browser.mjs --shard i/3, each
+  # against its own fresh server and data folder, Chromium and WebKit from Playwright 1.63. perf-ui and visual-ui are in
+  # no shard (SOLO_SUITES) and are not run here.
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+      - run: npx playwright install --with-deps chromium webkit
+      # A throwaway server on a spare port, as CLAUDE.md "Test" describes; the Workshop display and Pi Hub point nowhere.
+      - name: Start the app
+        run: |
+          d=$(mktemp -d)
+          echo "DATA=$d" >> "$GITHUB_ENV"
+          LOCALAI_WORKSHOP_URL=http://127.0.0.1:9 LOCALAI_PI_HUB_URL=off DATA_DIR="$d" WORKSPACE_ROOT="$d" PORT=3180 \
+            node app/server.js > "$d/server.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fs http://127.0.0.1:3180/healthz >/dev/null && exit 0
+            sleep 1
+          done
+          echo "the server did not become ready"; cat "$d/server.log"; exit 1
+      - name: Browser suites, shard ${{ matrix.shard }} of 3
+        run: |
+          set -o pipefail
+          LOCALAI_URL=http://127.0.0.1:3180 node tests/run-browser.mjs --shard ${{ matrix.shard }}/3 2>&1 | tee "$DATA/browser.log"
+      - name: Failed suites
+        if: failure()
+        run: |
+          { echo "### Failed browser suites, shard ${{ matrix.shard }}"; echo '```'; grep -E '^--- .*FAILED|failed:' "$DATA/browser.log" || echo "none named (see the log)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: browser-logs-shard-${{ matrix.shard }}
+          path: |
+            ${{ env.DATA }}/browser.log
+            ${{ env.DATA }}/server.log
+          if-no-files-found: warn
+          retention-days: 7

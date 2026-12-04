@@ -431,7 +431,7 @@ test('no picture: 503 with the Pi hub\'s reason, or a plain one when the hub is 
 });
 
 test('a slow or odd bridge: 503 within the time limit; a non-JPEG is not passed on', async t => {
-  const hang = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+  const hang = (url, init) => new Promise((_, reject) => { const hold = setTimeout(() => {}, 5000); init.signal.addEventListener('abort', () => { clearTimeout(hold); reject(init.signal.reason); }); });
   const { call } = harness(t, { cameraUrl: 'http://10.0.0.80:8091/x2d/frame.jpg', piHubUrl: 'http://10.0.0.80', cameraTimeoutMs: 150, fetchImpl: hang });
   const t0 = Date.now();
   const r = await call('GET', '/api/lab/camera.jpg');

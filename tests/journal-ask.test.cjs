@@ -357,7 +357,7 @@ test('through the server\'s reader: Bambuddy down names Bambuddy; Pi Hub non-200
   const down = { answer: "Pi Hub isn't answering, so I can't say what was printed.", citations: [], entries: [], from: 'prints', unread: "Pi Hub isn't answering" };
   const cases = {
     '502': reply({ error: 'bad gateway' }, 502),
-    timeout: (u, { signal }) => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+    timeout: (u, { signal }) => new Promise((resolve, reject) => { const hold = setTimeout(() => {}, 5000); signal.addEventListener('abort', () => { clearTimeout(hold); reject(signal.reason); }); }),
     'bad JSON': async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <'); } }),
     refused: async () => { throw new TypeError('fetch failed'); }
   };

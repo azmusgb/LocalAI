@@ -99,7 +99,8 @@ test('warm and unload send the right bodies and never throw', async () => {
 });
 
 test('unload waits at most about 2 seconds', async () => {
-  const hang = () => new Promise(() => {});
+  // A ref'd timer keeps the event loop alive while the fetch never answers (Node 22 would otherwise cancel the test).
+  const hang = () => new Promise(() => { setTimeout(() => {}, 1000); });
   const t0 = Date.now();
   await unloadTextModel({ fetch: hang, url: 'http://o', model: 'm', waitMs: 50 });
   assert.ok(Date.now() - t0 < 1000);
