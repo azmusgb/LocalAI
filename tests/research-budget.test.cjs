@@ -126,3 +126,51 @@ test('the check and the spend cannot be split: a refused call records nothing', 
   budget.reserve({ topicId: t.id }); budget.reserve({ topicId: t.id }); budget.reserve({ topicId: t.id });
   assert.equal(storage.db.prepare("SELECT count(*) n FROM research_events WHERE entity_type='budget'").get().n, 1);
 });
+
+// The week is rolling (today and the six local days before it), so its oldest day drops out at the next local
+// midnight: the week caps reset when the day caps do, never at a time already past.
+const capsByName = budget => Object.fromEntries(budget.state().caps.map(c => [c.name, c]));
+
+test('the week caps reset at the next local midnight, after now', () => {
+  const { budget } = setup();
+  const by = capsByName(budget);
+  for (const name of ['week.calls', 'week.chars']) {
+    assert.ok(Date.parse(by[name].resetsAt) > T, `${name} resets in the future, got ${by[name].resetsAt}`);
+    assert.equal(by[name].resetsAt, '2026-11-20T05:00:00.000Z', `${name}: next local midnight in New York (UTC-5)`);
+  }
+});
+
+test('the week reset is exact on daylight-saving days of 23 and 25 hours', () => {
+  let by = capsByName(setup('2026-03-08T05:30:00Z').budget); // 00:30 EST on the day clocks go forward
+  assert.equal(by['week.calls'].resetsAt, '2026-03-09T04:00:00.000Z', '23 hours later: midnight EDT');
+  assert.equal(by['week.chars'].resetsAt, '2026-03-09T04:00:00.000Z');
+  by = capsByName(setup('2026-11-01T04:30:00Z').budget); // 00:30 EDT on the day clocks go back
+  assert.equal(by['week.calls'].resetsAt, '2026-11-02T05:00:00.000Z', '25 hours later: midnight EST');
+  assert.equal(by['week.chars'].resetsAt, '2026-11-02T05:00:00.000Z');
+});
+
+test('a week refusal reports the same reset time as the state', () => {
+  const { budget, topic, store } = setup();
+  store.setMeta('budget.week.calls', '1');
+  const t = topic();
+  assert.equal(budget.reserve({ topicId: t.id, chars: 10 }).ok, true);
+  const r = budget.reserve({ topicId: t.id, chars: 10 });
+  assert.equal(r.code, 'budget_exhausted'); assert.equal(r.cap, 'week.calls'); assert.equal(r.limit, 1); assert.equal(r.used, 1);
+  assert.equal(r.resetsAt, '2026-11-20T05:00:00.000Z');
+  assert.equal(r.resetsAt, capsByName(budget)['week.calls'].resetsAt);
+  store.setMeta('budget.week.calls', '100'); store.setMeta('budget.week.chars', '15');
+  const c = budget.reserve({ topicId: t.id, chars: 10 });
+  assert.equal(c.cap, 'week.chars'); assert.equal(c.resetsAt, '2026-11-20T05:00:00.000Z');
+  T += 3 * 24 * 3600000; // spend from three days ago still counts; the reset named is still the coming midnight
+  assert.equal(budget.reserve({ topicId: t.id, chars: 10 }).resetsAt, '2026-11-23T05:00:00.000Z');
+});
+
+test('the day caps still reset at the next local midnight', () => {
+  const { budget } = setup();
+  const by = capsByName(budget);
+  for (const name of ['day.calls', 'day.chars', 'repo.day.calls', 'tier2.day.calls', 'tier2.day.chars']) {
+    assert.equal(by[name].resetsAt, '2026-11-20T05:00:00.000Z', name);
+  }
+  const spring = capsByName(setup('2026-03-08T05:30:00Z').budget);
+  assert.equal(spring['day.calls'].resetsAt, '2026-03-09T04:00:00.000Z', 'a 23-hour day');
+});
