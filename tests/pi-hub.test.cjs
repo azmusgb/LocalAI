@@ -214,7 +214,7 @@ test('prints: Pi Hub down (no answer, non-200, redirect, timeout, bad JSON, wron
     'wrong shape': async () => jsonReply({ prints: 'soon' }),
     'not an object': async () => jsonReply(['a']),
     // Honours the abort signal, as fetch does: the reader gives up after timeoutMs.
-    timeout: (u, { signal }) => new Promise((resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); })
+    timeout: (u, { signal }) => new Promise((resolve, reject) => { const hold = setTimeout(() => {}, 5000); signal.addEventListener('abort', () => { clearTimeout(hold); reject(signal.reason); }); })
   };
   for (const [name, fetchImpl] of Object.entries(cases)) {
     const hub = createPiHub({ url: 'http://pi', fetchImpl, timeoutMs: 30 });

@@ -40,7 +40,7 @@ test('an unreachable /healthz is refused with a clear message, not treated as sa
 test('a timeout, an error status, a malformed body and a non-Local AI answer are each refused', async () => {
   const { checkBrowserTarget } = await helper();
   const url = 'http://127.0.0.1:3183';
-  const timeout = await checkBrowserTarget(url, { fetch: (_u, o) => new Promise((_r, reject) => o.signal.addEventListener('abort', () => reject(o.signal.reason))), env: {}, timeoutMs: 20 });
+  const timeout = await checkBrowserTarget(url, { fetch: (_u, o) => new Promise((_r, reject) => { const hold = setTimeout(() => {}, 5000); o.signal.addEventListener('abort', () => { clearTimeout(hold); reject(o.signal.reason); }); }), env: {}, timeoutMs: 20 });
   assert.equal(timeout.ok, false); assert.match(timeout.reason, /could not read/);
   const status = await checkBrowserTarget(url, { fetch: reply(503, 'busy'), env: {} });
   assert.equal(status.ok, false); assert.match(status.reason, /HTTP 503/);
