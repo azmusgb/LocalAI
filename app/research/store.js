@@ -7,6 +7,7 @@
 const crypto = require('node:crypto');
 const { redact, ftsQuery } = require('../journal');
 const { checkUrl } = require('./net-guard');
+const { EVENTS_SCHEMA } = require('./topics');
 
 const NAME_MAX = 120, TITLE_MAX = 300, TEXT_MAX = 20000, LIMIT_MAX = 200;
 const SCHEDULE_MIN = 60, SCHEDULE_MAX = 10080, SCHEDULE_DEFAULT = 360;
@@ -90,6 +91,7 @@ function checkTopics(topics) {
 function createResearchStore({ db, now = Date.now, timeZone = 'UTC' } = {}) {
   if (!db || typeof db.exec !== 'function') throw new TypeError('db is required');
   db.exec(SCHEMA);
+  db.exec(EVENTS_SCHEMA);
 
   const nowIso = () => new Date(now()).toISOString();
   const st = {
@@ -119,7 +121,9 @@ function createResearchStore({ db, now = Date.now, timeZone = 'UTC' } = {}) {
     updateFindingStatus: db.prepare('UPDATE research_findings SET status = ?, decided_at = ?, change_id = ? WHERE id = ?'),
     insertOutcome: db.prepare(`INSERT INTO research_outcomes (id, finding_id, change_id, metric_name, before_val, after_val, verdict, notes, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    listOutcomes: db.prepare('SELECT * FROM research_outcomes WHERE finding_id = ? ORDER BY created_at DESC'),
+    listOutcomes: db.prepare(`SELECT o.*, e.by AS writer, e.reason AS record FROM research_outcomes o
+      LEFT JOIN research_events e ON e.entity_type = 'outcome_record' AND e.entity_id = o.id WHERE o.finding_id = ? ORDER BY o.created_at DESC`),
+    insertOutcomeRecord: db.prepare("INSERT INTO research_events (id, entity_type, entity_id, from_state, to_state, by, reason, at) VALUES (?, 'outcome_record', ?, '', ?, ?, ?, ?)"),
     insertRead: db.prepare('INSERT INTO research_reads (document_id, outcome, why, at) VALUES (?,?,?,?)'),
     trimReads: db.prepare('DELETE FROM research_reads WHERE seq <= COALESCE((SELECT seq FROM research_reads ORDER BY seq DESC LIMIT 1 OFFSET ?), 0)'),
     listReads: db.prepare(`SELECT r.seq, r.document_id, r.outcome, r.why, r.at, d.title, d.source_id FROM research_reads r
@@ -311,29 +315,52 @@ function createResearchStore({ db, now = Date.now, timeZone = 'UTC' } = {}) {
 
   // A finding is 'extracted' until the owner decides it. A measured outcome closes it: validated or refuted; inconclusive leaves it as it was.
   // Only a finding the owner kept or promoted (or one already measured) can have an outcome: never one still in the inbox or dismissed.
+  // The two measurements must be finite numbers (0 and negatives are values; a missing or unreadable one is refused, never
+  // stored as 0) and the verdict must be given. `writer` is the access class sign-in gave the request (app/signin.js), or
+  // 'code' for a deterministic script; the caller of this function supplies it, never a request body. The verdict is the
+  // writer's own conclusion, so its trust is `reported`: nothing here verifies it independently. The writer is a
+  // research_events row ('outcome_record') written with the outcome and the finding's status in one transaction.
   const VERDICTS = ['validated', 'refuted', 'inconclusive'];
   const MEASURABLE = ['kept', 'promoted', 'validated', 'refuted'];
-  function recordOutcome({ findingId, changeId = '', metricName, beforeVal, afterVal, verdict = 'validated', notes = '' } = {}) {
+  const OUTCOME_WRITERS = ['host', 'signed-in', 'code'];
+  const OUTCOME_TRUST = 'reported', METRIC_MAX = 80;
+  const measurement = (v, name) => { if (typeof v !== 'number' || !Number.isFinite(v)) throw fail(400, `${name} must be a finite number`); return v; };
+  function recordOutcome({ findingId, changeId = '', metricName, beforeVal, afterVal, verdict, notes = '', writer } = {}) {
     const cur = getFinding(findingId);
     if (!cur) throw fail(404, 'unknown finding');
     if (!VERDICTS.includes(verdict)) throw fail(400, `verdict must be one of: ${VERDICTS.join(', ')}`);
+    const metric = typeof metricName === 'string' ? metricName.trim() : '';
+    if (!metric || metric.length > METRIC_MAX) throw fail(400, `metricName must be 1 to ${METRIC_MAX} characters`);
+    const before = measurement(beforeVal, 'beforeVal'), after = measurement(afterVal, 'afterVal');
+    if (!OUTCOME_WRITERS.includes(writer)) throw fail(400, `writer must be one of: ${OUTCOME_WRITERS.join(', ')}`);
     if (!MEASURABLE.includes(cur.status)) throw fail(409, `finding is ${cur.status}: only a kept or promoted finding can have an outcome`);
     const id = newId('out');
     const at = nowIso();
     const linked = String(changeId || cur.changeId || '');
     tx(() => {
-      st.insertOutcome.run(id, cur.id, linked, String(metricName || 'metric'), Number(beforeVal) || 0, Number(afterVal) || 0, String(verdict), redact(notes, 1000), at);
+      st.insertOutcome.run(id, cur.id, linked, metric, before, after, verdict, redact(notes, 1000), at);
+      st.insertOutcomeRecord.run(newId('rev'), id, verdict, writer, JSON.stringify({ trust: OUTCOME_TRUST, findingId: cur.id }), at);
       // The finding keeps its own link (Promote's backlog item); the outcome row holds the change it measured.
       if (verdict !== 'inconclusive') st.updateFindingStatus.run(verdict, at, String(cur.changeId || linked), cur.id);
     });
-    return { id, findingId: cur.id, verdict, recordedAt: at };
+    return { id, findingId: cur.id, verdict, writer, trust: OUTCOME_TRUST, recordedAt: at };
   }
 
+  // An outcome stored before writers were recorded has no record: its writer is 'unknown'. A record that is there and
+  // cannot be read is a failure, never 'unknown'.
   function listOutcomes(findingId) {
-    return st.listOutcomes.all(String(findingId ?? '')).map(r => ({
-      id: r.id, findingId: r.finding_id, changeId: r.change_id, metricName: r.metric_name,
-      beforeVal: r.before_val, afterVal: r.after_val, verdict: r.verdict, notes: r.notes, createdAt: r.created_at
-    }));
+    return st.listOutcomes.all(String(findingId ?? '')).map(r => {
+      let writer = 'unknown';
+      if (r.record !== null) {
+        let e; try { e = JSON.parse(r.record); } catch { e = null; }
+        if (!e || e.trust !== OUTCOME_TRUST || !OUTCOME_WRITERS.includes(r.writer)) throw new Error('unreadable outcome record');
+        writer = r.writer;
+      }
+      return {
+        id: r.id, findingId: r.finding_id, changeId: r.change_id, metricName: r.metric_name,
+        beforeVal: r.before_val, afterVal: r.after_val, verdict: r.verdict, notes: r.notes, createdAt: r.created_at, writer, trust: OUTCOME_TRUST
+      };
+    });
   }
 
   // The daily attention cap: at most `cap` findings are released to the inbox per calendar day, oldest first, and the

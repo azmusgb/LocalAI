@@ -80,13 +80,13 @@ test('recording an outcome moves the finding to validated or refuted, and inconc
   const store = createResearchStore({ db: new DatabaseSync(':memory:') });
   const [a, b, c] = seedFindings(store, 3);
   for (const f of [a, b, c]) store.decideFinding(f.id, 'promoted');
-  store.recordOutcome({ findingId: a.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'validated' });
-  store.recordOutcome({ findingId: b.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'refuted' });
-  store.recordOutcome({ findingId: c.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'inconclusive' });
+  store.recordOutcome({ writer: 'host', findingId: a.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'validated' });
+  store.recordOutcome({ writer: 'host', findingId: b.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'refuted' });
+  store.recordOutcome({ writer: 'host', findingId: c.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'inconclusive' });
   assert.equal(store.getFinding(a.id).status, 'validated');
   assert.equal(store.getFinding(b.id).status, 'refuted');
   assert.equal(store.getFinding(c.id).status, 'promoted', 'inconclusive leaves it as the owner decided it');
-  assert.throws(() => store.recordOutcome({ findingId: a.id, verdict: 'great' }), e => e.status === 400);
+  assert.throws(() => store.recordOutcome({ writer: 'host', findingId: a.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'great' }), e => e.status === 400);
 });
 
 test('the inbox shows at most 10 new findings a day, with the counts, and dismissing does not release more', async () => {
@@ -140,7 +140,7 @@ test('an outcome needs a decided finding: extracted or dismissed is refused and 
   store.decideFinding(b.id, 'dismissed');
   for (const f of [a, b]) {
     const before = store.getFinding(f.id).status;
-    assert.throws(() => store.recordOutcome({ findingId: f.id, metricName: 'm', verdict: 'validated' }), e => e.status === 409);
+    assert.throws(() => store.recordOutcome({ writer: 'host', findingId: f.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'validated' }), e => e.status === 409);
     assert.equal(store.getFinding(f.id).status, before);
     assert.equal(store.listOutcomes(f.id).length, 0);
   }
@@ -150,7 +150,7 @@ test('an outcome keeps the finding linked to its backlog item; the outcome row h
   const store = createResearchStore({ db: new DatabaseSync(':memory:') });
   const [f] = seedFindings(store, 1);
   store.decideFinding(f.id, 'promoted', { changeId: 'research-' + f.id });
-  store.recordOutcome({ findingId: f.id, changeId: 'chg-789', metricName: 'm', verdict: 'validated' });
+  store.recordOutcome({ writer: 'host', findingId: f.id, changeId: 'chg-789', metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'validated' });
   assert.equal(store.getFinding(f.id).changeId, 'research-' + f.id);
   assert.equal(store.getFinding(f.id).status, 'validated');
   assert.equal(store.listOutcomes(f.id)[0].changeId, 'chg-789');
@@ -162,7 +162,7 @@ test('promote refuses a finding that is already promoted, dismissed or has a ver
   store.decideFinding(p.id, 'promoted', { changeId: 'research-' + p.id });
   store.decideFinding(d.id, 'dismissed');
   store.decideFinding(v.id, 'promoted', { changeId: 'research-' + v.id });
-  store.recordOutcome({ findingId: v.id, metricName: 'm', verdict: 'refuted' });
+  store.recordOutcome({ writer: 'host', findingId: v.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'refuted' });
   let made = 0;
   const routes = routesFor(store, { addResearchItem: () => ({ id: `item-${++made}` }) });
   for (const f of [p, d, v]) {

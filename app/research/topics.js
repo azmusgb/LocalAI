@@ -3,6 +3,21 @@
 // Research topics, event journal, and contradiction propagation.
 // Single append-only transition/events log covers lifecycle decisions and reasons.
 
+// The append-only ledger, on its own because store.js writes outcome records to it and may be created first.
+const EVENTS_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS research_events (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    entity_type TEXT NOT NULL, -- topic, finding, experiment, contract
+    entity_id TEXT NOT NULL,
+    from_state TEXT NOT NULL,
+    to_state TEXT NOT NULL,
+    by TEXT NOT NULL DEFAULT 'system',
+    reason TEXT NOT NULL,
+    at TEXT NOT NULL
+  ) STRICT;
+`;
+
 const TOPICS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS research_topics (
     id TEXT PRIMARY KEY,
@@ -18,18 +33,7 @@ const TOPICS_SCHEMA = `
     updated_at TEXT NOT NULL
   ) STRICT;
 
-  CREATE TABLE IF NOT EXISTS research_events (
-    seq INTEGER PRIMARY KEY,
-    id TEXT NOT NULL UNIQUE,
-    entity_type TEXT NOT NULL, -- topic, finding, experiment, contract
-    entity_id TEXT NOT NULL,
-    from_state TEXT NOT NULL,
-    to_state TEXT NOT NULL,
-    by TEXT NOT NULL DEFAULT 'system',
-    reason TEXT NOT NULL,
-    at TEXT NOT NULL
-  ) STRICT;
-
+${EVENTS_SCHEMA}
   CREATE TABLE IF NOT EXISTS research_conflicts (
     id TEXT PRIMARY KEY,
     finding_a_id TEXT NOT NULL,
@@ -202,5 +206,6 @@ function createTopicManager({ db, now = () => Date.now(), nowIso = () => new Dat
 }
 
 module.exports = {
-  createTopicManager
+  createTopicManager,
+  EVENTS_SCHEMA
 };

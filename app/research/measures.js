@@ -57,11 +57,11 @@ function createMeasures({ db } = {}) {
           costPerValidatedImprovement: {
             ...measure(allCalls, validated, { unit: 'model calls per validated finding' }),
             chars: ratio(allChars, validated), numChars: allChars,
-            note: 'all model spend, both tiers, divided by findings whose newest outcome is validated',
+            basis: 'reported', note: 'all model spend, both tiers, divided by findings whose newest outcome is validated; verdicts are reported by whoever recorded them, not independently verified',
           },
           modelCallsAvoided: measure(Math.max(0, documents - allCalls), documents, { unit: 'documents that needed no model call', note: 'stored documents minus model calls made' }),
           defectDetection: measure(flagged, defects.size, { unit: 'recorded defects flagged by a Tier 0 or Tier 1 check', note: 'seeded or confirmed defects the owner or code recorded; newest record per defect' }),
-          recommendationPrecision: measure(validated, judged, { unit: 'validated of findings with a verdict', note: 'findings whose newest outcome is validated or refuted' }),
+          recommendationPrecision: { ...measure(validated, judged, { unit: 'validated of findings with a verdict', note: 'findings whose newest outcome is validated or refuted; verdicts are reported by whoever recorded them, not independently verified' }), basis: 'reported' },
           regressionEscapes: measure(escaped.size, shipped.size, { unit: 'shipped changes later reverted or fixed for a defect a gate should have caught', note: 'of changes recorded as shipped; a revert or fix the owner says no gate should have caught is not counted' }),
           investigationEfficiency: {
             ...measure(allCalls, decided, { unit: 'model calls per decided finding' }),

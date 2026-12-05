@@ -33,7 +33,7 @@ test('cost per validated improvement divides all spend by findings whose newest 
   const f1 = s.finding(1), f2 = s.finding(2);
   for (let i = 0; i < 4; i++) s.budget.reserve({ topicId: s.topic.id, chars: 100 });
   s.store.decideFinding(f1.id, 'promoted'); s.store.decideFinding(f2.id, 'kept');
-  s.store.recordOutcome({ findingId: f1.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'validated' });
+  s.store.recordOutcome({ writer: 'host', findingId: f1.id, metricName: 'm', beforeVal: 1, afterVal: 2, verdict: 'validated' });
   const m = s.measures.compute().measures;
   assert.equal(m.costPerValidatedImprovement.value, 4); assert.equal(m.costPerValidatedImprovement.den, 1);
   assert.equal(m.costPerValidatedImprovement.chars, 400);
@@ -45,10 +45,10 @@ test('precision uses each finding’s newest outcome: a later refuted overrides 
   const s = setup();
   const a = s.finding(1), b = s.finding(2), c = s.finding(3);
   for (const f of [a, b, c]) s.store.decideFinding(f.id, 'promoted');
-  s.store.recordOutcome({ findingId: a.id, metricName: 'm', beforeVal: 0, afterVal: 1, verdict: 'validated' });
-  s.store.recordOutcome({ findingId: b.id, metricName: 'm', beforeVal: 0, afterVal: 1, verdict: 'validated' });
-  s.store.recordOutcome({ findingId: b.id, metricName: 'm', beforeVal: 1, afterVal: 0, verdict: 'refuted' });
-  s.store.recordOutcome({ findingId: c.id, metricName: 'm', beforeVal: 0, afterVal: 1, verdict: 'inconclusive' });
+  s.store.recordOutcome({ writer: 'host', findingId: a.id, metricName: 'm', beforeVal: 0, afterVal: 1, verdict: 'validated' });
+  s.store.recordOutcome({ writer: 'host', findingId: b.id, metricName: 'm', beforeVal: 0, afterVal: 1, verdict: 'validated' });
+  s.store.recordOutcome({ writer: 'host', findingId: b.id, metricName: 'm', beforeVal: 1, afterVal: 0, verdict: 'refuted' });
+  s.store.recordOutcome({ writer: 'host', findingId: c.id, metricName: 'm', beforeVal: 0, afterVal: 1, verdict: 'inconclusive' });
   const p = s.measures.compute().measures.recommendationPrecision;
   assert.deepEqual([p.num, p.den, p.value], [1, 2, 0.5], 'inconclusive is not judged');
 });
