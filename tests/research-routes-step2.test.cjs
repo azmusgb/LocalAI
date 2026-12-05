@@ -79,7 +79,7 @@ test('research step 2 routes: findings, decide, promote, and outcomes', async ()
       verdict: 'validated',
       notes: 'Confirmed 2.7ms reduction in pi-hub gateway response time.'
     }
-  }, resOutcome);
+  }, resOutcome, 'host');
 
   assert.equal(resOutcome.statusCode, 200);
   assert.equal(resOutcome.body.outcome.verdict, 'validated');

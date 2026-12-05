@@ -45,7 +45,7 @@ test('research store findings and outcomes lifecycle', () => {
   assert.ok(kept.decidedAt);
 
   // Record outcome
-  const out = store.recordOutcome({
+  const out = store.recordOutcome({ writer: 'host',
     findingId: finding.id,
     changeId: 'chg-123',
     metricName: 'sqlite_query_ms',

@@ -88,7 +88,7 @@ test('knowledge loop e2e integration flow (Task 5)', async () => {
       verdict: 'validated',
       notes: 'pi-hub startup reduced by 340ms.'
     }
-  }, outcomeRes);
+  }, outcomeRes, 'host');
 
   assert.equal(outcomeRes.statusCode, 200);
   assert.equal(outcomeRes.body.outcome.verdict, 'validated');

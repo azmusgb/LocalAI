@@ -148,10 +148,15 @@ function createResearchRoutes(ctx) {
     } catch (e) { fail(res, e); }
   }
 
-  async function apiImproveOutcome(req, res) {
+  // The writer is what sign-in made of the request (server.js passes it), never a field of the body: a body's `writer`,
+  // `by` or `trust` is ignored. A request sign-in gave no access class cannot record an outcome.
+  const OUTCOME_ACCESS = ['host', 'signed-in'];
+  async function apiImproveOutcome(req, res, access) {
     try {
       const b = await body(req);
+      if (!OUTCOME_ACCESS.includes(access)) return json(res, 403, { error: 'This request cannot record an outcome: sign-in did not identify it.' });
       const outcome = store.recordOutcome({
+        writer: access,
         findingId: b.findingId,
         changeId: b.changeId,
         metricName: b.metricName,

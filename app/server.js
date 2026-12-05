@@ -554,7 +554,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/research/findings/promote') return await apiResearchFindingPromote(req, res);
     if (req.method === 'POST' && p === '/api/research/ship-outcome') return await apiResearchShipOutcome(req, res);
     if (req.method === 'POST' && p === '/api/research/defects') return await apiResearchDefect(req, res);
-    if (req.method === 'POST' && p === '/api/improve/outcome') return await apiImproveOutcome(req, res);
+    if (req.method === 'POST' && p === '/api/improve/outcome') return await apiImproveOutcome(req, res, access);
     if ((req.method === 'GET' || req.method === 'POST') && p === '/api/research/experiments') return await apiResearchExperiments(req, res, urlObj);
     if ((req.method === 'GET' || req.method === 'POST') && p === '/api/research/contracts') return await apiResearchContracts(req, res, urlObj);
     if ((req.method === 'GET' || req.method === 'POST') && p === '/api/research/topics') return await apiResearchTopics(req, res, urlObj);
