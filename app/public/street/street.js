@@ -176,7 +176,7 @@ function mount(el,opts){
   const l=xs.get(d.id),r=l+d.width*zoom,vw=box.clientWidth;if(r>vw)box.scrollTo({left:Math.max(0,(l+r-vw)/2),behavior:'instant'});
  }
  function onWorld(changed,w){
-  if(dead)return;if(box.hidden){box.hidden=false;inView=onScreen(box);resize();firstLook()}else{if(shape()!==sig)layout();paintChips();for(const d of list)still(d);redraw()}
+  if(dead)return;if(box.hidden){box.hidden=false;inView=onScreen(box);recheck();resize();firstLook()}else{if(shape()!==sig)layout();paintChips();for(const d of list)still(d);redraw()}
   T&&T.world(w,at(),onScreen(box)&&doc.visibilityState!=='hidden',reduce());
   const id=changed.find(i=>xs.has(i));if(!id||fits()||Date.now()-userAt<QUIET)return;
   const d=byId.get(id),l=xs.get(id),r=l+d.width*zoom,vw=box.clientWidth;
@@ -202,9 +202,13 @@ function mount(el,opts){
  box.addEventListener('wheel',onWheel,{passive:false});box.addEventListener('pointerdown',onDown);box.addEventListener('click',onClick,true);
  box.addEventListener('touchstart',touched,{passive:true});box.addEventListener('keydown',touched);box.addEventListener('scroll',onScroll,{passive:true});
  doc.addEventListener('visibilitychange',onVis);if(mq)mq.addEventListener('change',onMotion);
- const ro=root.ResizeObserver?new ResizeObserver(()=>{if(!dead&&!box.hidden&&!cv.width&&box.clientWidth)inView=onScreen(box);// first rendered (its page just showed); the observer corrects
+ const ro=root.ResizeObserver?new ResizeObserver(()=>{if(!dead&&!box.hidden&&!cv.width&&box.clientWidth){inView=onScreen(box);recheck()}// first rendered (its page just showed); the observer corrects
   resize();sync()}):null;if(ro)ro.observe(box);
  const io=root.IntersectionObserver?new IntersectionObserver(es=>{inView=es[es.length-1].isIntersecting;kick();sync()}):null;if(io)io.observe(box);else inView=true;
+ // inView was just guessed from where the box is: have the observer report afresh. It only reports a change from what
+ // it last saw, so a strip that left the screen before the observer ever saw it there would count as on screen (drawn
+ // and polled) until it next crossed the edge.
+ function recheck(){if(io){io.unobserve(box);io.observe(box)}}
  // The stale chip is one extra chip, first in the layer, that sticks to the left edge of the view.
  let sc=null;
  function onStale(f){

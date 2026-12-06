@@ -9,7 +9,12 @@ import assert from 'node:assert/strict';
 const base = process.env.LOCALAI_URL || 'http://127.0.0.1:3080';
 const browser = await chromium.launch({ headless: true });
 const failures = [];
-async function check(name, fn) { try { await fn(); console.log('PASS', name); } catch (e) { failures.push(`${name}: ${e.message}`); console.error('FAIL', name, e.message); } }
+// Each check's pages are closed when it ends: a busy street draws 30 frames a second for as long as its page is open,
+// and forty of them left running starve the checks that come after (and every other suite on the machine).
+async function check(name, fn) {
+  try { await fn(); console.log('PASS', name); } catch (e) { failures.push(`${name}: ${e.message}`); console.error('FAIL', name, e.message); }
+  for (const c of contexts.splice(0)) await c.close().catch(() => {});
+}
 
 const src = o => ({ running: [], waiting: 0, needsYou: [], failedUnseen: [], recent: [], ...o });
 const job = i => ({ id: 'j' + i, title: 'Job ' + i, status: 'running', startedAt: Date.now() - 60000 * i });
@@ -82,6 +87,15 @@ async function settle(page) {
   let f = (await stats(page)).frames;
   for (let i = 0; i < 20; i++) { await page.waitForTimeout(500); const g = (await stats(page)).frames; if (g === f) return g; f = g; }
   throw new Error('the loop never stopped: ' + f);
+}
+// The engine hears that its strip left or came on screen from its IntersectionObserver, and that the motion setting
+// changed from a matchMedia listener. The browser calls both a frame or more after the change, later still on a loaded
+// machine, so no check sleeps and hopes. seen(page, on) waits (up to 10 s) for an observer made now to report the strip
+// on or off screen: Chromium tells every observer with news in the same task (in no promised order), and the wait can
+// only see this one's flag once that task is over, so the engine's has been told by then.
+async function seen(page, on) {
+  await page.evaluate(on => { window.__seen = false; const io = new IntersectionObserver(es => { if (es[es.length - 1].isIntersecting === on) { io.disconnect(); window.__seen = true; } }); io.observe(window.__el.querySelector('.street')); }, on);
+  try { await page.waitForFunction(() => window.__seen, null, { timeout: 10000 }); } catch { throw new Error(`timed out waiting for the strip to be ${on ? 'on' : 'off'} screen`); }
 }
 
 await check('the strip stays hidden until the first world, and shows its canvas and chips after', async () => {
@@ -307,8 +321,10 @@ await check('a quiet street draws once and stops; a busy one runs; quiet to busy
 
 await check('reduced motion draws once, then stops', async () => {
   const page = await fresh();
+  // Chromium calls every listener for the setting in the same step, so once this one has run the engine's has drawn its frame.
+  await page.evaluate(() => { window.__still = false; matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => { window.__still = true; }, { once: true }); });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.waitForTimeout(150);
+  await until(page, () => window.__still, 'the motion setting to change', 10000);
   const f0 = (await stats(page)).frames;
   await page.waitForTimeout(1000);
   assert.equal((await stats(page)).frames, f0, 'no frames while still');
@@ -324,13 +340,27 @@ await check('reduced motion draws once, then stops', async () => {
 await check('off screen, no frames', async () => {
   const page = await fresh();
   await page.evaluate(() => { window.__el.style.marginTop = '5000px'; });
-  await page.waitForTimeout(300);
+  await seen(page, false);
   const f0 = (await stats(page)).frames;
   await page.waitForTimeout(800);
   assert.equal((await stats(page)).frames, f0, 'no frames off screen');
   await page.evaluate(() => { window.__el.style.marginTop = '0'; });
-  await page.waitForTimeout(500);
-  assert.ok((await stats(page)).frames > f0, 'frames again on screen');
+  await rise(page, f0, 1, 'frames again on screen');
+});
+
+// The engine guesses "on screen" from the box's place when the first world shows the strip, and its observer reports
+// only a change from what it last saw (off screen, while the strip was hidden). A strip gone again before the next
+// frame is a change the observer never sees.
+await check('a strip that leaves the screen in the turn its first world showed it is not drawn', async () => {
+  const page = await fresh({ world: null });
+  await seen(page, false); // the observer has made its first report: the hidden strip is not on screen
+  await page.evaluate(w => { window.LocalAIStreet.setWorld(w); window.__el.style.marginTop = '5000px'; }, BUSY);
+  await seen(page, false);
+  const f0 = (await stats(page)).frames;
+  await page.waitForTimeout(800);
+  assert.equal((await stats(page)).frames, f0, 'no frames off screen');
+  await page.evaluate(() => { window.__el.style.marginTop = '0'; });
+  await rise(page, f0, 1, 'frames once on screen');
 });
 
 await check('destroy removes the strip and stops drawing', async () => {
@@ -362,7 +392,7 @@ async function step(page, s) {
   for (let i = 0; i < 100 && s.n === n; i++) await new Promise(r => setTimeout(r, 20));
   await new Promise(r => setTimeout(r, 100));
 }
-async function until(page, fn, what) { try { await page.waitForFunction(fn, null, { timeout: 3000 }); } catch { throw new Error('timed out waiting for ' + what); } }
+async function until(page, fn, what, ms = 3000) { try { await page.waitForFunction(fn, null, { timeout: ms }); } catch { throw new Error('timed out waiting for ' + what); } }
 
 await check('polls every 10 s only while visible', async () => {
   const s = stub(); const page = await fresh({ world: null, clock: true, route: s.route });
@@ -382,7 +412,7 @@ await check('a street scrolled off screen is not polled; destroying the last mou
   const s = stub(); const page = await fresh({ world: null, clock: true, route: s.route });
   await until(page, () => !window.__el.querySelector('.street').hidden, 'the first world');
   await page.evaluate(() => { window.__el.style.marginTop = '5000px'; });
-  await page.waitForTimeout(300);
+  await seen(page, false);
   const n = s.n; await page.clock.runFor(30000); await new Promise(r => setTimeout(r, 300));
   assert.equal(s.n, n, 'no requests off screen');
   await page.evaluate(() => window.__street.destroy());
@@ -619,7 +649,7 @@ await check('a flood of asks shows one beacon and one stalled car per building',
   const street = Object.fromEntries(Object.keys(QUIET.street).map((k, i) => [k, src({ needsYou: many(i * 100), failedUnseen: many(i * 100 + 50) })]));
   const page = await fresh({ viewport: { width: 2560, height: 1440 }, world: { ...QUIET, street } });
   await page.evaluate(w => { window.__w = w; }, { ...QUIET, street });
-  await page.waitForTimeout(300);
+  await rise(page, 0, 1, 'a first frame'); // the beacons and stalled cars are counted as a frame draws them
   const s = await stats(page), n = Object.keys(street).length;
   assert.deepEqual([s.beacons, s.stalled, s.cars], [n, n, 0]);
   // Each beacon hangs at its def's anchor (else width - 22, 200), on the façade below its chip, where the chip can't cover it.
@@ -643,7 +673,7 @@ await check('a run that finishes drives a car off the street in 4 s', async () =
   await page.evaluate(w => window.LocalAIStreet.setWorld(w), DONE);
   assert.equal((await stats(page)).cars, 1, 'a car pulls out');
   const f = (await stats(page)).frames;
-  await page.waitForFunction(f => window.LocalAIStreet.stats().frames > f + 5, f, { timeout: 3000 }); // it moves
+  await rise(page, f, 6, 'the car moves');
   await page.evaluate(w => window.LocalAIStreet.setWorld(w), DONE);
   assert.equal((await stats(page)).cars, 1, 'the same world again sends no second car');
   await page.waitForTimeout(4000);
@@ -702,12 +732,16 @@ const local = (h, m, s = 0) => new Date(2026, 9, 28, h, m, s);
 // The canvas's mean colour (r + g + b) over a CSS-pixel box.
 const lum = (page, x, y, w = 4, h = 4) => page.evaluate(([x, y, w, h]) => { const cv = window.__el.querySelector('canvas'), k = cv.width / cv.clientWidth, d = cv.getContext('2d').getImageData(Math.round(x * k), Math.round(y * k), Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))).data; let t = 0; for (let i = 0; i < d.length; i += 4) t += d[i] + d[i + 1] + d[i + 2]; return t / (d.length / 4); }, [x, y, w, h]);
 
+// The Clock Tower's still also changes on the 5-minute stamp, so one frame drawn between 19:00:00 and the night timer's
+// check rebuilds it twice. quiet(page) is a street that has heard it is on screen and stopped drawing: no frame is owed.
+const quiet = async page => { await seen(page, true); await settle(page); };
 await check('night falls at 19:00: every still rebuilds once and the sky darkens', async () => {
   const page = await fresh({ world: QUIET, at: local(18, 59, 30) });
-  await page.waitForTimeout(300);
+  await quiet(page);
   const a = await stats(page), sky0 = await lum(page, 8, 8), n = (await standing(page, QUIET)).length;
   assert.equal(a.night, false, 'day at 18:59:30');
-  await page.clock.runFor(60000); await page.waitForTimeout(300);
+  await page.clock.runFor(60000);
+  await until(page, () => window.LocalAIStreet.stats().night, 'night', 10000); await settle(page); // the night frame is drawn
   const b = await stats(page), sky1 = await lum(page, 8, 8);
   assert.equal(b.night, true, 'night at 19:00:30');
   assert.equal(b.stills - a.stills, n, `each still once: ${b.stills - a.stills} for ${n} buildings`);
@@ -721,7 +755,7 @@ await check('night falls at 19:00: every still rebuilds once and the sky darkens
 // the clock at once, so a tab left in the background overnight doesn't wait up to a minute.
 await check("stats().night is the street's own; coming back visible rechecks the clock at once", async () => {
   const page = await fresh({ world: QUIET, at: local(18, 59, 30) });
-  await page.waitForTimeout(300);
+  await quiet(page);
   const a = await stats(page);
   assert.equal(a.night, false, 'day at 18:59:30');
   await page.clock.setSystemTime(local(19, 0, 10)); // the clock moves on; the minute timer hasn't fired
@@ -764,7 +798,6 @@ await check("a busy window's glow lights the road under it at night", async () =
   assert.deepEqual([day.errors, night.errors], [[], []]);
 });
 
-for (const c of contexts) await c.close();
 await browser.close();
 if (failures.length) { console.error(`\n${failures.length} failed:\n` + failures.join('\n')); process.exit(1); }
 console.log('\nall street engine checks passed');
