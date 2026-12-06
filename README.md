@@ -50,7 +50,8 @@ conventions are in [Development](docs/DEVELOPMENT.md).
 
 ## Changing the appliance
 
-Branch and open a pull request. There are no GitHub Actions workflows: `npm run ci -- <PR>` tests it on the Mac, and
+Branch and open a pull request. `npm run ci -- <PR>` tests it on the Mac (the gate; GitHub's hosted `ci` workflow runs
+the portable part of it on the PR as well), and
 `npm run ship -- <PR>` runs that, merges on green and moves the `release` branch. The host deploys `release`, not `main`,
 so a PR merged on GitHub without ship deploys nothing. How to confirm a release went live is in
 [Deploy › The normal path](docs/DEPLOY.md#the-normal-path-merge-and-wait).
