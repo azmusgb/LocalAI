@@ -146,8 +146,8 @@ test('LOCALAI_KEEP_ALIVE reaches the appliance from stack.env: 30m unless the op
   const fs = require('node:fs'), path = require('node:path');
   const stack = (name) => fs.readFileSync(path.resolve(__dirname, '../deploy/stack', name), 'utf8');
   const compose = stack('compose.yml');
-  const appliance = /\n  appliance:\n([\s\S]*?)\n  [a-z0-9-]+:\n/.exec(compose)[1];
-  const line = /^      LOCALAI_KEEP_ALIVE: (.+)$/m.exec(appliance);
+  const appliance = /\n {2}appliance:\n([\s\S]*?)\n {2}[a-z0-9-]+:\n/.exec(compose)[1];
+  const line = /^ {6}LOCALAI_KEEP_ALIVE: (.+)$/m.exec(appliance);
   assert.ok(line, 'compose passes LOCALAI_KEEP_ALIVE to the appliance');
   // Compose's own rule for ${NAME:-default}: the default when the name is unset or empty.
   const render = (env) => line[1].replace(/\$\{([A-Z_]+):-([^}]*)\}/g, (_, name, fallback) => env[name] || fallback);
@@ -162,5 +162,5 @@ test('LOCALAI_KEEP_ALIVE reaches the appliance from stack.env: 30m unless the op
   assert.match(exporter, /LOCALAI_KEEP_ALIVE = \$app\['LOCALAI_KEEP_ALIVE'\]/, 'an export keeps the running value');
   assert.match(exporter, /-notin [^}]*'LOCALAI_KEEP_ALIVE'/, 'optional in the export: unset means the default');
   // Shared mode is untouched: off unless the operator says on.
-  assert.match(appliance, /^      LOCALAI_GPU_EXCLUSIVE: \$\{LOCALAI_GPU_EXCLUSIVE:-off\}$/m);
+  assert.match(appliance, /^ {6}LOCALAI_GPU_EXCLUSIVE: \$\{LOCALAI_GPU_EXCLUSIVE:-off\}$/m);
 });
