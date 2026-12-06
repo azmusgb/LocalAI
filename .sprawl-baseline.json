@@ -1,0 +1,19 @@
+{
+ "source": "origin/main",
+ "summary": {
+  "py_unused_imports": 0,
+  "py_redefined": 0,
+  "py_unused_variables": 0,
+  "py_complex_functions": 10,
+  "py_dead_code_high": 0,
+  "py_dead_code_maybe": 5,
+  "test_lint_findings": 0,
+  "dup_blocks": 43,
+  "dup_lines": 576,
+  "big_files": 12,
+  "dup_files": 0,
+  "js_unused_files": 0,
+  "js_unused_exports": 0,
+  "js_unused_deps": 0
+ }
+}
