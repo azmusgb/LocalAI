@@ -34,6 +34,17 @@ const EXPERIMENTS_SCHEMA = `
   ) STRICT;
 `;
 
+// A refused request carries .status 400 and a message written for the owner, as the research store's do; the routes
+// answer it with that status rather than a 500.
+function fail(status, message) { return Object.assign(new Error(message), { status }); }
+const isMeasurement = v => typeof v === 'number' && Number.isFinite(v);
+const isPlainObject = v => v !== null && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));
+function requiredText(v, name) {
+  const text = typeof v === 'string' ? v.trim() : '';
+  if (!text) throw fail(400, `${name} is required`);
+  return text;
+}
+
 function createExperimentRunner({ db }) {
   if (!db) throw new Error('Database instance is required');
   db.exec(EXPERIMENTS_SCHEMA);
@@ -65,17 +76,25 @@ function createExperimentRunner({ db }) {
   const supersedeContract = db.prepare('UPDATE research_contracts SET superseded_by = ? WHERE id = ?');
 
   function deriveVerdict(expectMetric, expectBetterBy, controlMetrics, candidateMetrics) {
-    const cVal = controlMetrics[expectMetric];
-    const candVal = candidateMetrics[expectMetric];
-    if (typeof cVal !== 'number' || typeof candVal !== 'number') return 'inconclusive';
+    // Higher is better. A measurement that is missing or not a finite number (NaN, Infinity, text) is no measurement:
+    // the run is inconclusive, never supported or refuted. Zero and negative values are real measurements.
+    const cVal = controlMetrics?.[expectMetric];
+    const candVal = candidateMetrics?.[expectMetric];
+    if (!isMeasurement(cVal) || !isMeasurement(candVal)) return 'inconclusive';
 
     const diff = candVal - cVal;
-    if (diff >= expectBetterBy) return 'supported';
     if (diff <= 0) return 'refuted';
-    return 'inconclusive';
+    // Rows planned before a threshold was required may hold 0 (a missing threshold was stored as 0) or less. Such a row
+    // has no bar to clear, so an improvement of any size is inconclusive rather than supported.
+    if (!isMeasurement(expectBetterBy) || expectBetterBy <= 0) return 'inconclusive';
+    return diff >= expectBetterBy ? 'supported' : 'inconclusive';
   }
 
-  function planExperiment({ name, hypothesis, factor, expectMetric, expectBetterBy, suiteName, suiteCommit }) {
+  function planExperiment({ name, hypothesis, factor, expectMetric, expectBetterBy, suiteName, suiteCommit } = {}) {
+    // The verdict is derived from these two, so both are required before anything is stored: a blank metric can never
+    // be measured, and a threshold of zero would call a candidate equal to its control 'supported'.
+    const metric = requiredText(expectMetric, 'expectMetric');
+    if (!isMeasurement(expectBetterBy) || expectBetterBy <= 0) throw fail(400, 'expectBetterBy must be a finite number above 0');
     const id = `exp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date().toISOString();
     insertExp.run(
@@ -83,8 +102,8 @@ function createExperimentRunner({ db }) {
       String(name || id),
       String(hypothesis || ''),
       String(factor || ''),
-      String(expectMetric || ''),
-      Number(expectBetterBy) || 0,
+      metric,
+      expectBetterBy,
       String(suiteName || ''),
       String(suiteCommit || ''),
       '{}',
@@ -96,9 +115,11 @@ function createExperimentRunner({ db }) {
     return getExperiment(id);
   }
 
-  function recordExperimentRun(id, { controlMetrics = {}, candidateMetrics = {} }) {
+  function recordExperimentRun(id, { controlMetrics = {}, candidateMetrics = {} } = {}) {
     const exp = getExperiment(id);
     if (!exp) throw new Error(`Unknown experiment: ${id}`);
+    if (!isPlainObject(controlMetrics)) throw fail(400, 'controlMetrics must be an object of metric names and values');
+    if (!isPlainObject(candidateMetrics)) throw fail(400, 'candidateMetrics must be an object of metric names and values');
 
     const outcome = deriveVerdict(exp.expect_metric, exp.expect_better_by, controlMetrics, candidateMetrics);
     const now = new Date().toISOString();
@@ -132,22 +153,26 @@ function createExperimentRunner({ db }) {
     }));
   }
 
-  function createContract({ findingId = null, experimentId = null, suiteName, suiteCommit, targetMetric, minAcceptableVal }) {
+  function createContract({ findingId = null, experimentId = null, suiteName, suiteCommit, targetMetric, minAcceptableVal } = {}) {
+    const suite = requiredText(suiteName, 'suiteName');
+    const commit = requiredText(suiteCommit, 'suiteCommit');
+    const metric = requiredText(targetMetric, 'targetMetric');
+    if (!isMeasurement(minAcceptableVal)) throw fail(400, 'minAcceptableVal must be a finite number');
     const id = `ctr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date().toISOString();
-    
+
     // Hash is derived from immutable specification
-    const payload = `${suiteName}:${suiteCommit}:${targetMetric}:${minAcceptableVal}:${findingId || ''}:${experimentId || ''}`;
+    const payload = `${suite}:${commit}:${metric}:${minAcceptableVal}:${findingId || ''}:${experimentId || ''}`;
     const hash = crypto.createHash('sha256').update(payload).digest('hex').slice(0, 16);
 
     insertContract.run(
       id,
       findingId ? String(findingId) : null,
       experimentId ? String(experimentId) : null,
-      String(suiteName),
-      String(suiteCommit),
-      String(targetMetric),
-      Number(minAcceptableVal),
+      suite,
+      commit,
+      metric,
+      minAcceptableVal,
       hash,
       now
     );
