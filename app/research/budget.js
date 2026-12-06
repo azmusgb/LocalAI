@@ -41,8 +41,9 @@ function createBudget({ db, store, topics, now = Date.now, timeZone = 'UTC' } = 
   }
 
   const weekStart = () => dayOf(now() - (WEEK_DAYS - 1) * 86400000);
-  // The week window ends when its oldest day drops out: the next local midnight after the first day of the window.
-  const weekResets = () => nextMidnight(Date.parse(weekStart() + 'T12:00:00Z'));
+  // The week is rolling (today and the six local days before it), so its oldest day drops out at the next local
+  // midnight after now. Measured from now, never from the window's first day: that midnight is always in the past.
+  const weekResets = () => nextMidnight(now());
 
   // Spend rows since the first day of the window, summed here. Throws if the database cannot be read or a row is bad.
   function sums() {
