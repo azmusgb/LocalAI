@@ -65,6 +65,8 @@ services:
       OLLAMA_URL: http://host.docker.internal:11434
       COMFY_URL: http://host.docker.internal:8188
       LOCALAI_GPU_EXCLUSIVE: ${LOCALAI_GPU_EXCLUSIVE:-off}
+      # How long Ollama keeps the chat model loaded after a call. On a shared GPU images wait until it has gone.
+      LOCALAI_KEEP_ALIVE: ${LOCALAI_KEEP_ALIVE:-30m}
       N8N_URL: http://local-ai-n8n:5678
       PROXY_URL: http://local-ai-ollama-responses-proxy:8080
       SEARXNG_URL: http://local-ai-searxng:8080

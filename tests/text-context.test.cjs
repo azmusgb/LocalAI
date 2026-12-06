@@ -139,3 +139,28 @@ test('LOCALAI_KEEP_ALIVE parser: durations, -1 and 0 only', () => {
   for (const bad of ['forever', '30', '5 m', '-5m', '1d', 'm']) assert.equal(parseKeepAlive(bad, warn), '30m', bad);
   assert.equal(warn.n, 6);
 });
+
+// The stack is built from deploy/stack/compose.yml and stack.env, so a setting the appliance reads only takes effect on
+// the host if compose passes it. Without this line an operator's LOCALAI_KEEP_ALIVE never reached the container.
+test('LOCALAI_KEEP_ALIVE reaches the appliance from stack.env: 30m unless the operator sets one', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const stack = (name) => fs.readFileSync(path.resolve(__dirname, '../deploy/stack', name), 'utf8');
+  const compose = stack('compose.yml');
+  const appliance = /\n {2}appliance:\n([\s\S]*?)\n {2}[a-z0-9-]+:\n/.exec(compose)[1];
+  const line = /^ {6}LOCALAI_KEEP_ALIVE: (.+)$/m.exec(appliance);
+  assert.ok(line, 'compose passes LOCALAI_KEEP_ALIVE to the appliance');
+  // Compose's own rule for ${NAME:-default}: the default when the name is unset or empty.
+  const render = (env) => line[1].replace(/\$\{([A-Z_]+):-([^}]*)\}/g, (_, name, fallback) => env[name] || fallback);
+  const warn = () => { warn.n++; }; warn.n = 0;
+  assert.equal(parseKeepAlive(render({}), warn), '30m', 'no line in stack.env');
+  assert.equal(parseKeepAlive(render({ LOCALAI_KEEP_ALIVE: '' }), warn), '30m', 'an empty line in stack.env');
+  assert.equal(parseKeepAlive(render({ LOCALAI_KEEP_ALIVE: '2m' }), warn), '2m', 'the operator\'s value');
+  assert.equal(parseKeepAlive('', warn), '30m', 'an empty value in the container');
+  assert.equal(warn.n, 0);
+  assert.match(stack('stack.env.example'), /^LOCALAI_KEEP_ALIVE=$/m, 'named in the example, empty for the default');
+  const exporter = stack('Export-LocalAI-StackEnv.ps1');
+  assert.match(exporter, /LOCALAI_KEEP_ALIVE = \$app\['LOCALAI_KEEP_ALIVE'\]/, 'an export keeps the running value');
+  assert.match(exporter, /-notin [^}]*'LOCALAI_KEEP_ALIVE'/, 'optional in the export: unset means the default');
+  // Shared mode is untouched: off unless the operator says on.
+  assert.match(appliance, /^ {6}LOCALAI_GPU_EXCLUSIVE: \$\{LOCALAI_GPU_EXCLUSIVE:-off\}$/m);
+});
