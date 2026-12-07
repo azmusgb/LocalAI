@@ -93,18 +93,19 @@ test('external image: another client\'s ComfyUI work is counted apart from Local
   assert.deepEqual(s.wouldRefuseImage, { refuse: true, code: 'GPU_BUSY', reason: 'ComfyUI is busy with an external image job.', until: null });
 });
 
-test('after a restart: a prompt under Local AI\'s client id is its unresolved job, not external work and not idle', async () => {
+test('after a restart: a prompt under Local AI\'s client id is listed as its unresolved job (client id only), not external work and not idle', async () => {
   const b = createBackends({ queue: { queue_running: [queueItem('old-1', OWN_CLIENT)], queue_pending: [] } });
   const h = status(b); // an empty tracker and no recorded prompt ids, as after a restart
   const s = await h.gpu.summary();
   assert.equal(h.tracker.activeCount(), 0);
   assert.equal(s.state, 'image_unresolved');
-  assert.deepEqual(s.image.unresolved, [{ promptId: 'old-1', runId: null, since: null, holdsReservation: false, holdUntil: null, inQueue: 'running', recognisedBy: 'client_id' }]);
+  assert.deepEqual(s.image.unresolved, [{ promptId: 'old-1', runId: null, since: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]);
   assert.deepEqual(s.image.comfy.running, { total: 1, localAI: 1, other: 0 });
   assert.deepEqual([s.image.reserved, s.image.active], [false, false]);
   assert.equal(s.wouldRefuseImage.code, 'GPU_BUSY');
-  assert.equal(s.wouldRefuseImage.reason, REASONS.comfyOwn);
-  assert.match(s.wouldRefuseImage.reason, /Local AI's earlier image job/);
+  // The client id is correlation, not proof, and the reason says so.
+  assert.equal(s.wouldRefuseImage.reason, REASONS.comfyOwnClientId);
+  assert.match(s.wouldRefuseImage.reason, /submitted under Local AI's client id that this process is not tracking \(after a restart or a timed-out request, or another instance\)/);
   assert.doesNotMatch(s.wouldRefuseImage.reason, /external/);
 });
 
@@ -265,6 +266,21 @@ test('classifyComfyQueue: own by recorded prompt id first, by client id second; 
   assert.deepEqual(q.running, { total: 1, localAI: 1, other: 0 });
   assert.deepEqual(q.pending, { total: 7, localAI: 2, other: 5 });
   for (const bad of [null, undefined, {}, [], { queue_running: [] }, { queue_running: {}, queue_pending: [] }, 'queue']) assert.equal(classifyComfyQueue(bad), null);
+});
+
+test('a prompt id this process recorded is its own for certain: every id is kept, each with how it was recognised', async () => {
+  const b = createBackends({ queue: { queue_running: [queueItem('p-1')], queue_pending: [queueItem('p-2', OWN_CLIENT), queueItem('old-9', OWN_CLIENT)] } });
+  const jobs = { ...NO_JOBS, promptIds: () => ['p-1', 'p-2', 'p-gone'], snapshot: () => ({ active: false, waiting: [], unresolved: [
+    { promptId: 'p-1', runId: 'run-a', since: '2026-12-06T17:50:00.000Z' }, { promptId: 'p-2', runId: 'run-b', since: '2026-12-06T17:55:00.000Z' }, { promptId: 'p-gone', runId: 'run-c', since: '2026-12-06T17:40:00.000Z' }] }) };
+  const s = await status(b, { area: { isImageActive: () => false, ownImageJobs: jobs } }).gpu.summary();
+  assert.equal(s.state, 'image_unresolved');
+  assert.deepEqual(s.image.unresolved, [
+    { promptId: 'p-1', runId: 'run-a', since: '2026-12-06T17:50:00.000Z', inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' },
+    { promptId: 'p-2', runId: 'run-b', since: '2026-12-06T17:55:00.000Z', inQueue: 'pending', recognisedBy: 'prompt_id', ownership: 'tracked' },
+    { promptId: 'old-9', runId: null, since: null, inQueue: 'pending', recognisedBy: 'client_id', ownership: 'client_id_only' }
+  ], 'p-gone is no longer in the queue, so it is over and not listed');
+  assert.equal(s.wouldRefuseImage.reason, REASONS.comfyOwn, 'a tracked prompt gives the firmer wording');
+  assert.match(REASONS.comfyOwn, /Local AI's earlier image job/);
 });
 
 // ---- The pure function and the real admission, on the same fixtures -------------------------------------------------
