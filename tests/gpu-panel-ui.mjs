@@ -194,7 +194,7 @@ await check('unresolved: an earlier Local AI image, matched by client id only, w
   assert.match(await id.last().innerText(), /Matched by client id only: Local AI has no record of starting it/);
 });
 
-await check('a timed-out image that still holds the GPU: text work can't start until it finishes, with the latest time', async () => {
+await check('a timed-out image that still holds the GPU: text work cannot start until it finishes, with the latest time', async () => {
   await show(reading({ state: 'image_unresolved', image: { reserved: true, active: false, waiters: 1, comfy: queue([1, 0]), unresolved: [{ promptId: 'p-7', runId: 'run-7', since: iso(-60000), holdsReservation: true, holdUntil: iso(360000), inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' }] },
     wouldRefuseImage: { refuse: true, code: 'GPU_BUSY', reason: 'GPU is still held by Local AI\'s earlier image job: ComfyUI is still working on it after Local AI stopped waiting. Retry after it finishes.', until: null } }));
   assert.equal(await page.locator('#gpuNow').innerText(), 'ComfyUI is still working on an earlier Local AI image');
