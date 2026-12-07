@@ -103,9 +103,16 @@ Details in [Claude chat › Security notes](CLAUDE-CHAT.md#security-notes). In s
   Hand to Claude request. `POST /api/improve/handoff` has the same-origin and JSON checks, and the typed text is kept
   in the item's `request` and quoted in its `fix` between `<<<UNTRUSTED_REQUEST` and `UNTRUSTED_REQUEST>>>` (any
   `<<<`/`>>>` inside it defused), never spliced into the instruction (`handoffItem` in `app/improve.js`).
-- **Child process environment.** Commands the app spawns get its environment minus any variable whose name
-  matches `TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CREDENTIAL` (`childEnv` in `app/server.js`;
-  `tests/security-contract.test.cjs`).
+- **Child process environment.** A command the app spawns (`node`, `npm`, `npx`, `git`, `python3`, `pytest`) gets only
+  the system variables on an allow-list: `PATH`, `HOME`, the user, shell and host names, `LANG`/`LANGUAGE`/`LC_*`, `TZ`,
+  `TERM`, the temp folders, `NODE_ENV`/`NODE_OPTIONS`/`NODE_PATH`/`NODE_EXTRA_CA_CERTS` and Windows' equivalents
+  (`CHILD_ENV`). The staged copy of the server that a self-change's smoke test starts also gets the appliance's own
+  settings that aren't secrets, each by name (`SERVER_ENV`: ports, folders, service addresses, timeouts, switches).
+  Second check on both: no variable whose name matches `TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL`, so the printer
+  keys (`LOCALAI_BAMBUDDY_CONTROL_KEY`, `LOCALAI_BAMBUDDY_STATUS_KEY`), `LOCALAI_MATERIALS_KEY` and
+  `LOCALAI_HUB_KEY_SHA256` never reach a child. A new setting is added to `SERVER_ENV`; a new secret gets a name the
+  pattern matches; the test fails on a variable the server reads that is neither (`childEnv` in
+  `app/server/workbench.js`; `tests/security-contract.test.cjs`).
 - **Cloud models.** Off until the owner switches them on (`PUT /api/models/routing`, a guarded write). Then only work the
   coordinator classes as not private goes to Groq or Cerebras (`app/model-router.js`: House questions, voice, files,
   photos and health/money/identity words always stay local), with this PC's model as the last resort. The keys
