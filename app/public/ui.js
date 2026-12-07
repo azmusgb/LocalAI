@@ -359,7 +359,7 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
     return section;
   }
 
-  // gpu-panel.js is not in the shell: one fetch on first use (this page, or an image refused for the GPU).
+  // gpu-panel.js loads on first use.
   let gpuPanelScript = null;
   function loadGpuPanel() {
     return gpuPanelScript ||= new Promise((resolve) => {
@@ -426,7 +426,6 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
         if (cancel) modelPost('/api/models/pull/cancel', { name: cancel.dataset.pullCancel }).finally(pollModelPulls);
       });
       section.querySelector('#modelRuntimeList')?.addEventListener('click', onModelRemoveClick);
-      // "GPU now" (gpu-panel.js) is fetched when this page first shows. If it can't be, it says so; the next visit retries.
       const gpuHost = section.querySelector('#gpuPanel');
       const showGpu = () => section.classList.contains('active') && loadGpuPanel().then((gpu) => {
         if (gpu) gpu.mount(gpuHost); else gpuHost.lastElementChild.hidden = false;
@@ -729,8 +728,7 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
     } else {
       list.replaceChildren();
       installed.forEach((item) => {
-        // Whether it is loaded, and its memory rows, come from "GPU now"'s reading (gpu-panel.js paints them), so the
-        // card and the section can't disagree. Until that reading is in, they say unknown.
+        // Loaded state and memory rows are painted from GPU now's reading (gpu-panel.js); unknown until then.
         const card = document.createElement('article');
         card.className = 'model-runtime-card';
         card.dataset.model = item.name || '';
@@ -799,7 +797,6 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
       note.classList.add('model-runtime-error');
       note.textContent = `Configured default ${models.default} is not installed. Requests that use the default can fail until it is installed or another default is chosen.`;
     } else {
-      // What is loaded now, whether that could be read, and when a model unloads are said once: in "GPU now" above.
       note.classList.remove('model-runtime-error');
       note.textContent = 'Loaded means in memory right now. Installed models stay available when they are not loaded: Ollama loads a model when asked and may unload it after idle time.';
     }
@@ -812,7 +809,6 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
       refresh.setAttribute('aria-busy', 'true');
       refresh.textContent = 'Refreshing…';
     }
-    // One press reads both the model list and the GPU.
     window.LocalAIGpu?.refresh();
     try {
       const response = await fetch('/api/models', { cache: 'no-store', headers: { Accept: 'application/json' } });

@@ -1164,7 +1164,6 @@ body.ux-v3 .ux-nav-shell{grid-template-columns:4.75rem}
 .model-pull.is-failed .model-pull-head span{color:var(--ui-bad)}
 @media(prefers-reduced-motion:reduce){.model-pull-bar i{transition:none}}
 .model-runtime-actions{display:flex;align-items:center;gap:var(--ui-s-2);flex-wrap:wrap;margin-top:10px;font-size:var(--ui-fs-2);color:var(--ui-muted)}
-/* Models › GPU now (gpu-panel.js): kit rows, no card; long names wrap; a link to it lands clear of the header. */
 .gpu-panel{margin-block:var(--ui-s-5);scroll-margin-top:calc(var(--ui-header-total) + var(--ui-s-3))}
 .gpu-panel__notices{display:grid;gap:var(--ui-s-2)}
 .gpu-panel__wait{flex:1}
