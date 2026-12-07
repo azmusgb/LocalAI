@@ -17,7 +17,9 @@ const meta = name => { const m = html.match(new RegExp(`<meta\\s+name="${name}"\
 const pngSize = file => { const b = fs.readFileSync(file); assert.equal(b.toString('latin1', 1, 4), 'PNG', `${file} is a PNG`); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
 
 test('the page, theme-color and the manifest share one background colour', () => {
-  assert.match(fs.readFileSync(path.join(PUBLIC, 'app.css'), 'utf8'), new RegExp(`--ds-bg:${BG}`, 'i'), 'the page background');
+  // The page paints the kit's bg, whose dark value is BG (it was app.css's own --ds-bg, kept equal to the kit's, until that name went).
+  assert.match(fs.readFileSync(path.join(PUBLIC, 'app.css'), 'utf8'), /(^|\})html\{background:var\(--ui-bg\)\}/m, 'the page background');
+  assert.match(fs.readFileSync(path.join(PUBLIC, 'ui', 'tokens.css'), 'utf8'), new RegExp(`--ui-bg:\\s*${BG}`, 'i'), 'the kit\'s bg');
   assert.equal(meta('theme-color')?.toLowerCase(), BG);
   assert.equal(manifest.background_color.toLowerCase(), BG);
   assert.equal(manifest.theme_color.toLowerCase(), BG);

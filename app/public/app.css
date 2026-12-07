@@ -745,29 +745,10 @@ details.disclosure{margin-top:var(--ui-s-3);border-top:1px solid var(--ui-line);
 /* kit-clean:end */
 /* ==== design-system.css ==== */
 /* Local AI design system — one look for every view.
-   Loaded last. Tokens below are the single source of truth; the older token sets (--panel…, --aw-…)
-   are mapped onto them so existing views inherit the same palette, type and components.
    Color roles: graphite neutrals (the kit's Faceplate); one teal for anything you can act on; amber means work in progress;
    green done; red needs attention. */
 /* The kit's values (--ui-*) come from /ui/tokens.css, which index.html loads first; nothing here defines one (Pi Hub A22 1.3,
    tests/appliance-ui.test.cjs). The kit's parts read them, so their sizes are rem on the kit's root curve, as in Pi Hub. */
-:root{
-  --ds-bg:#1a1d1c;--ds-bg-2:#1f2321;--ds-surface:#242927;--ds-surface-2:#2a302d;--ds-surface-3:#343b38;
-  --ds-line:#343b38;--ds-line-2:#48514d;--ds-line-card:#343b38;--ds-line-input:#76817c;
-  --ds-text:#ecefea;--ds-soft:#ccd2cd;--ds-muted:#a9b1ab;--ds-faint:#9ba29d;
-  --ds-accent:#3fc1c9;--ds-accent-text:#63d1d7;--ds-accent-ink:#062a2d;--ds-accent-soft:rgba(63,193,201,.14);
-  --ds-progress:#ffb224;--ds-attention:#f0b43c;--ds-attention-text:#ffc352;
-  --ds-good:#8fcc6c;--ds-good-text:#a8dc88;--ds-bad:#ff957f;--ds-bad-text:#ffab99;--ds-violet:#a99cff;
-  /* Type: five steps (E6). 13 px is the floor for secondary text; only badges and pills go smaller. Form fields on a
-     phone use --ds-fs-input (16 px), the size iOS needs so focusing one does not zoom the page. */
-  --ds-fs-1:13px;--ds-fs-2:15px;--ds-fs-3:17px;--ds-fs-4:22px;--ds-fs-5:28px;--ds-fs-badge:11px;--ds-fs-input:16px;
-  /* Radii: three, plus 999px for pills and 50% for dots. --ds-r-xl is the large radius under its old name. */
-  --ds-title:var(--ds-fs-3);--ds-r-sm:6px;--ds-r-md:9px;--ds-r-lg:12px;
-  --ds-font:Archivo,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  --ds-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  --ds-focus:0 0 0 3px rgba(63,193,201,.28);
-  /* The one focus ring (7:1 on every surface); text fields use --ds-focus with their accent border. */
-  --ds-ring:2px solid var(--ds-accent-text)}
 
 /* kit-clean:start design system to setup status and projects page */
 /* Base */

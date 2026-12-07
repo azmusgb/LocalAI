@@ -68,8 +68,8 @@ events, decisions and votes without it gets 401; other calls without it are list
   and the Playwright tests. Renaming one breaks CI and the deploy; update the test in the same PR.
 - **`app/public/ui.js` is a hand-edited bundle**: sections start `// ==== name.js ====`, each its own scope.
   Edit in place; there is no source to rebuild from. `app/public/app.css` is one file in cascade order. New and
-  changed rules use the kit's `--ui-*` values (the literals check below). Its design-system section still defines the
-  older `--ds-*` names, which a few rules read: don't add a `--ds-*` name (the check counts it) or a new use of one.
+  changed rules use the kit's `--ui-*` values (the literals check below). The older `--ds-*` names are gone (nothing
+  defines or reads one; `tests/appliance-ui.test.cjs`): don't add a `--ds-*` name (the check counts it) or a use of one.
 - **Read the Home Platform design contract before any UI work**: appliance-ui `DESIGN.md`
   (https://github.com/azmusgb/appliance-ui/blob/main/DESIGN.md). Read it at the start of the task, not from memory or
   from this summary. Pi Hub's baseline and its approved amendments (A4, A6, A7 and later) win where they differ. If you

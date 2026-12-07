@@ -2,17 +2,16 @@
   "kit": "2.38.0",
   "files": {
     "app/public/agent-world-watch.js": {
-      "colour": 8
+      "colour": 1
     },
     "app/public/app.css": {
-      "colour": 152,
+      "colour": 126,
       "type": 1,
       "space": 623,
       "radius": 56,
       "shadow": 44,
       "motion": 32,
       "layer": 32,
-      "name": 40,
       "target": 6
     },
     "app/public/app.js": {
