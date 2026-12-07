@@ -205,6 +205,19 @@ test('capability prompt: a failed status, model or image read is unknown, not an
   assert.match(text, /A line that says unknown is unknown: say you could not check it, and never fill it in\./);
 });
 
+test('capability prompt: installed models read but /api/ps not: loaded is unknown, never "none"', () => {
+  const { capabilityPrompt } = status();
+  const text = capabilityPrompt({
+    overall: 'HEALTHY', services: [{ name: 'ollama', state: 'HEALTHY' }], sources: { status: 'ok', models: 'ok', images: 'ok' },
+    models: { installed: [{ name: 'qwen3:4b' }], loaded: null, loadedCount: null, runtimeAvailable: false, runtimeError: 'HTTP 503' }, images: { models: [], engines: [] },
+    projects: { count: 0 }, engineering: { active: 0, awaitingApproval: 0 }, changes: { pending: 0 }, issues: { open: 0 }, powershell: { configured: false }
+  });
+  assert.equal(line(text, 'Installed text models:'), 'Installed text models: qwen3:4b');
+  assert.equal(line(text, 'Loaded text models:'), 'Loaded text models: unknown (the check failed this turn)');
+  assert.equal(line(text, 'Model runtime detail:'), 'Model runtime detail: unavailable');
+  assert.ok(!/none when this was checked/.test(text));
+});
+
 test('capability prompt: reads that answered keep their real values, including a real none', () => {
   const { capabilityPrompt } = status();
   const text = capabilityPrompt({

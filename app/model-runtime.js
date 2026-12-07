@@ -1,5 +1,7 @@
 'use strict';
 
+const { parseResidentModels } = require('./text-context');
+
 function finiteNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) && number >= 0 ? number : null;
@@ -104,11 +106,15 @@ function loadedModel(value) {
 const namedModels = (payload, shape) => (Array.isArray(payload?.models) ? payload.models : []).map(shape).filter(item => item.name);
 const installedList = tagsPayload => namedModels(tagsPayload, installedModel);
 const loadedList = psPayload => namedModels(psPayload, loadedModel);
+// The loaded models of an /api/ps reply that is one. A reply without a list of named models throws: read as an empty
+// list it would say "nothing is loaded" when the truth is "could not tell".
+const residentList = psPayload => { parseResidentModels(psPayload); return loadedList(psPayload); };
 
+// runtimeError set means /api/ps could not be read: what is loaded is then unknown (null), never an empty list or 0.
 function buildRuntimeSnapshot(tagsPayload, psPayload, defaultModel, runtimeError = null, showByName = null) {
   const installed = installedList(tagsPayload);
-  const loaded = loadedList(psPayload);
-  const loadedByName = new Map(loaded.map(item => [item.name, item]));
+  const loaded = runtimeError ? null : loadedList(psPayload);
+  const loadedByName = new Map((loaded || []).map(item => [item.name, item]));
   const models = installed.map(item => {
     const show = showByName && showByName.has(item.name) ? showByName.get(item.name) : null;
     const sd = show?.details;
@@ -128,12 +134,11 @@ function buildRuntimeSnapshot(tagsPayload, psPayload, defaultModel, runtimeError
         configuredContext: show.configuredContext,
         architecture: show.architecture ?? null
       } : {}),
-      loaded: loadedByName.has(item.name),
+      loaded: loaded ? loadedByName.has(item.name) : null,
       runtime: loadedByName.get(item.name) || null
     };
   });
   const names = models.map(item => item.name);
-  const loadedNames = loaded.map(item => item.name);
   const selected = String(defaultModel || '').trim();
 
   return {
@@ -143,11 +148,11 @@ function buildRuntimeSnapshot(tagsPayload, psPayload, defaultModel, runtimeError
     installed: models,
     loaded,
     installedCount: models.length,
-    loadedCount: loaded.length,
+    loadedCount: loaded ? loaded.length : null,
     runtimeAvailable: !runtimeError,
     runtimeError: runtimeError ? String(runtimeError.message || runtimeError) : null,
     defaultInstalled: !!selected && names.includes(selected),
-    defaultLoaded: !!selected && loadedNames.includes(selected)
+    defaultLoaded: loaded ? !!selected && loaded.some(item => item.name === selected) : null
   };
 }
 
@@ -210,10 +215,11 @@ async function loadOllamaModelRuntime({
   if (!root) throw new Error('baseUrl is required');
 
   const tags = await readJson(fetchWithTimeout, `${root}/api/tags`, timeoutMs);
-  let ps = { models: [] };
+  let ps = null;
   let runtimeError = null;
   try {
     ps = await readJson(fetchWithTimeout, `${root}/api/ps`, timeoutMs);
+    residentList(ps); // a reply that is not a list of named models is a failed read
   } catch (error) {
     runtimeError = error;
   }
@@ -274,5 +280,6 @@ module.exports = {
   loadOllamaModelRuntime,
   parseModelShow,
   readJson,
+  residentList,
   UNKNOWN_CAPABILITIES
 };

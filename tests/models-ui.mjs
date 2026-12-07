@@ -44,15 +44,17 @@ await check('the default model cannot be removed', async () => {
   const r = await fetch(base + '/api/models/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: model }) });
   assert.equal(r.status, 409);
 });
-// The runtime tile ("Loaded list": Live / Unavailable) is always shown: the developer-tools switch is gone (2 Nov).
-await check('the runtime tile is shown', async () => {
+// What is loaded, and whether that could be read, is "GPU now"'s to say (tests/gpu-panel-ui.mjs): the summary keeps the
+// default and the installed count only.
+await check('the summary shows the default and the installed count', async () => {
   await page.evaluate(() => window.showView('models'));
   await page.waitForSelector('#modelRuntimeSummary .model-runtime-metric');
   const visibleLabels = () => page.locator('#modelRuntimeSummary .model-runtime-metric span').evaluateAll(es => es.filter(e => e.getClientRects().length).map(e => e.textContent.trim()));
-  assert.deepEqual(await visibleLabels(), ['Configured default', 'Installed', 'Loaded now', 'Loaded list']);
+  assert.deepEqual(await visibleLabels(), ['Configured default', 'Installed']);
 });
 // An installed model's card: family, size and "Model size" are for the owner; quantization, file format and the
-// memory rows (VRAM resident, Context, Unload target) follow, always shown since the developer-tools switch went (2 Nov).
+// memory rows (VRAM resident, Context) follow, always shown since the developer-tools switch went (2 Nov). When a loaded
+// model unloads is said once, in "GPU now" (tests/gpu-panel-ui.mjs).
 await check('a model card shows family, size, quantization, format and memory details', async () => {
   const MODELS = { available: true, runtimeAvailable: true, default: 'qwen3:4b', defaultInstalled: true, installedCount: 1, loadedCount: 1,
     installed: [{ name: 'qwen3:4b', loaded: true, sizeBytes: 2.5e9, details: { family: 'qwen3', parameterSize: '4.0B', quantizationLevel: 'Q4_K_M', format: 'gguf' },
@@ -71,7 +73,7 @@ await check('a model card shows family, size, quantization, format and memory de
     await p.waitForSelector('#modelRuntimeList .model-runtime-card');
     // One evaluate on the live DOM: the list is redrawn when the status poll comes back, so a held card can go stale.
     const seen = () => p.evaluate(() => [...document.querySelectorAll('#modelRuntimeList .model-runtime-card .model-runtime-meta .badge, #modelRuntimeList .model-runtime-card .model-runtime-detail > span')].filter(e => e.getClientRects().length).map(e => e.textContent.trim()));
-    assert.deepEqual(await seen(), ['qwen3', '4.0B', 'Q4_K_M', 'gguf', 'Model size', 'VRAM resident', 'Context', 'Unload target']);
+    assert.deepEqual(await seen(), ['qwen3', '4.0B', 'Q4_K_M', 'gguf', 'Model size', 'VRAM resident', 'Context']);
   } finally { await p.close(); }
 });
 // Ollama not answering: /api/models says so (502, available false). Nothing may read that as "0 installed" or "not installed":
@@ -89,7 +91,7 @@ async function downPage(storage = {}) {
   });
   return p;
 }
-await check('with the model list unreadable, Installed and Loaded now say Unknown, not 0', async () => {
+await check('with the model list unreadable, Installed says Unknown, not 0', async () => {
   const p = await downPage();
   try {
     await p.goto(base, { waitUntil: 'networkidle' });
@@ -98,7 +100,6 @@ await check('with the model list unreadable, Installed and Loaded now say Unknow
     await p.waitForSelector('#modelRuntimeList .model-runtime-error');
     const tiles = await p.locator('#modelRuntimeSummary .model-runtime-metric').evaluateAll(es => Object.fromEntries(es.map(e => [e.querySelector('span').textContent.trim(), e.querySelector('strong').textContent.trim()])));
     assert.equal(tiles['Installed'], 'Unknown');
-    assert.equal(tiles['Loaded now'], 'Unknown');
   } finally { await p.context().close(); }
 });
 await check('Get started does not offer a download while the model server is not answering', async () => {

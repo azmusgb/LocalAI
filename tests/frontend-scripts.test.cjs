@@ -12,7 +12,7 @@ const NOT_PAGE_SCRIPTS = new Set(['sw.js']);
 const modules = fs.readdirSync(pub).filter(f => f.endsWith('.js') && !NOT_PAGE_SCRIPTS.has(f));
 
 // Loaded on first use, not on every page load (still precached by the service worker): each by the shell file named.
-const ON_DEMAND = new Map([['agent-world-watch.js', 'ui.js'], ['model-routing.js', 'ui.js'], ['answer-feedback.js', 'components.js'], ['owner-facts.js', 'ui.js'], ['fact-suggestion-line.js', 'answer-feedback.js'], ['research-page.js', 'ui.js']]);
+const ON_DEMAND = new Map([['agent-world-watch.js', 'ui.js'], ['model-routing.js', 'ui.js'], ['answer-feedback.js', 'components.js'], ['owner-facts.js', 'ui.js'], ['fact-suggestion-line.js', 'answer-feedback.js'], ['research-page.js', 'ui.js'], ['gpu-panel.js', 'ui.js']]);
 // Written for the findings inbox (plan 2026-11-20-research-findings-step-2) and not wired yet: an ES module that no page loads.
 const NOT_WIRED = new Set(['research-findings.js']);
 

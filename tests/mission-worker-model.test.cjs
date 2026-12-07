@@ -120,3 +120,30 @@ test('routing distinguishes weight budget from observed runtime and does not exe
   const manual = await orchestrator.dispatch('Review the code', ['code_analyst'], { workerModel: oversized });
   assert.equal(manual.workers[0].model, oversized);
 });
+
+test('the model list says when Ollama\'s loaded list could not be read: observations are null because nobody could look', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-routing-runtime-'));
+  const tags = { models: [{ name: 'qwen3.5:4b', size: 3 * 1024 ** 3 }] };
+  const make = ps => createOrchestrator({
+    dataDir, ollamaUrl: 'http://unused.invalid', defaultModel: 'qwen3.5:4b', runLocalModel: async () => 'ok',
+    fetchWithTimeout: async url => (url.endsWith('/api/ps') ? ps() : { ok: true, json: async () => tags })
+  });
+  const made = [];
+  t.after(() => { for (const o of made) o.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  const list = async ps => { const o = make(ps); made.push(o); return o.models(); };
+
+  const read = await list(() => ({ ok: true, json: async () => ({ models: [{ name: 'qwen3.5:4b', size: 4000, size_vram: 2000, context_length: 8192 }] }) }));
+  assert.deepEqual(read.runtime, { state: 'ok', error: null });
+  assert.deepEqual([read[0].observedContext, read[0].observedGpuShare], [8192, 0.5]);
+  for (const [ps, error] of [
+    [() => ({ ok: false, status: 503, json: async () => ({}) }), /HTTP 503/],
+    [() => { throw new Error('Request timed out'); }, /timed out/],
+    [() => ({ ok: true, json: async () => ({}) }), /Malformed Ollama \/api\/ps/],
+    [() => ({ ok: true, json: async () => ({ models: [{ size: 1 }] }) }), /Malformed Ollama \/api\/ps/]
+  ]) {
+    const items = await list(ps);
+    assert.equal(items.runtime.state, 'failed');
+    assert.match(items.runtime.error, error);
+    assert.deepEqual(items.map(m => [m.name, m.observedContext, m.observedGpuShare]), [['qwen3.5:4b', null, null]], 'the installed list still answers');
+  }
+});

@@ -81,10 +81,34 @@ test('loadOllamaModelRuntime treats /api/ps failure as runtime-detail degradatio
   ]);
   assert.equal(snapshot.available, true);
   assert.equal(snapshot.installedCount, 1);
-  assert.equal(snapshot.loadedCount, 0);
+  // What is loaded is unknown, not "nothing": null, never an empty list, 0 or "not loaded".
+  assert.equal(snapshot.loaded, null);
+  assert.equal(snapshot.loadedCount, null);
+  assert.equal(snapshot.defaultLoaded, null);
+  assert.deepEqual(snapshot.installed.map(m => [m.name, m.loaded, m.runtime]), [['qwen2.5-coder:7b', null, null]]);
   assert.equal(snapshot.runtimeAvailable, false);
   assert.match(snapshot.runtimeError, /HTTP 503/);
   assert.equal(snapshot.defaultInstalled, true);
+});
+
+test('loadOllamaModelRuntime: an /api/ps reply that is not a model list is a failed read, not "nothing loaded"', async () => {
+  for (const ps of [{}, { models: null }, { models: 'none' }, { models: [{ size: 1 }] }, null]) {
+    const snapshot = await loadOllamaModelRuntime({
+      baseUrl: 'http://ollama:11434',
+      defaultModel: 'qwen2.5-coder:7b',
+      fetchWithTimeout: async url => ({ ok: true, status: 200, json: async () => (url.endsWith('/api/tags') ? { models: [{ name: 'qwen2.5-coder:7b' }] } : ps) })
+    });
+    assert.equal(snapshot.available, true, JSON.stringify(ps));
+    assert.equal(snapshot.runtimeAvailable, false, JSON.stringify(ps));
+    assert.match(snapshot.runtimeError, /Malformed Ollama \/api\/ps/);
+    assert.deepEqual([snapshot.loaded, snapshot.loadedCount, snapshot.defaultLoaded, snapshot.installed[0].loaded], [null, null, null, null]);
+  }
+  // A real empty list is still an answer: nothing is loaded.
+  const empty = await loadOllamaModelRuntime({
+    baseUrl: 'http://ollama:11434', defaultModel: 'qwen2.5-coder:7b',
+    fetchWithTimeout: async url => ({ ok: true, status: 200, json: async () => (url.endsWith('/api/tags') ? { models: [{ name: 'qwen2.5-coder:7b' }] } : { models: [] }) })
+  });
+  assert.deepEqual([empty.runtimeAvailable, empty.loaded, empty.loadedCount, empty.defaultLoaded, empty.installed[0].loaded], [true, [], 0, false, false]);
 });
 
 test('loadOllamaModelRuntime fails when installed-model discovery fails', async () => {

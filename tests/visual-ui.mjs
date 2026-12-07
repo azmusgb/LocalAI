@@ -62,8 +62,19 @@ const LIBRARY = [
 const FINDINGS = [['ux', 'high', 'proposed'], ['bug', 'high', 'in_progress'], ['bug', 'medium', 'fixed'], ['a11y', 'medium', 'approved'], ['cleanup', 'low', 'deferred'], ['security', 'high', 'fixed']]
   .map(([category, severity, status], i) => ({ id: `f-${i}`, title: `Finding ${i + 1}: ${category} problem worth fixing`, category, severity, status, summary: 'What is wrong, and where.', fix: 'What to change.', votes: { up: i % 2, down: 0 }, createdAt: ago(86400 + i * 600), updatedAt: ago(3600 + i * 60) }));
 const EVENTS = Array.from({ length: 6 }, (_, i) => ({ id: `e${i}`, sessionId: 'cc-visual', at: ago(60 + i * 90), kind: 'action', tool: 'Bash', title: `Step ${6 - i}: run the tests`, detail: '', status: 'done' }));
+// Models › GPU now: one fixed reading (a model loaded and not answering). The server's own answer carries the time of
+// each check, which would differ on every run.
+const GPU_SOURCE = { state: 'ok', checked_at: ago(1), error: null };
+const GPU = {
+  as_of: ago(1), age_ms: 0, stale: false, state: 'text_resident', sources: { ollama: GPU_SOURCE, comfy: GPU_SOURCE, vram: GPU_SOURCE }, policy: { exclusive: false, keepAlive: '2m' },
+  text: { active: [], activeCount: 0, resident: [{ name: 'qwen3:4b-instruct-32k', sizeBytes: 2.6e9, sizeVramBytes: 3.9e9, gpuOffloadPct: 100, contextLength: 32768, expiresAt: ago(-110), heldByLocalAI: false }] },
+  image: { reserved: false, active: false, waiters: 0, unresolved: [], comfy: { running: { total: 0, localAI: 0, other: 0 }, pending: { total: 0, localAI: 0, other: 0 } } },
+  missions: { active: 0, waiting: 0 }, vram: null,
+  wouldRefuseImage: { refuse: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'Ollama has resident model(s) (qwen3:4b-instruct-32k) whose external ownership is uncertain; deferring unload to avoid interrupting external inference.', until: ago(-110) }
+};
 async function stubData(page) {
   const json = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+  await page.route(u => u.pathname === '/api/gpu', route => json(route, GPU));
   await page.route(u => u.pathname === '/api/runs', route => { const id = new URL(route.request().url()).searchParams.get('id'); return id ? json(route, { item: RUNS.find(r => r.id === id) }) : json(route, { items: RUNS, summary: {} }); });
   await page.route(u => u.pathname === '/api/library', route => json(route, { items: LIBRARY }));
   // Pi Hub's Needs you list: none, so a server that can reach a real hub draws the same Home as the baseline.

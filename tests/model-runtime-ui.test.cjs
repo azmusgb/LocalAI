@@ -13,17 +13,19 @@ test('Models surface consumes live model runtime truth', () => {
   assert.match(ui, /id = 'models'/);
   assert.match(ui, /fetch\('\/api\/models'/);
   assert.match(ui, /models\.installed/);
-  assert.match(ui, /models\.loaded/);
-  assert.match(ui, /contextLength/);
-  assert.match(ui, /sizeVramBytes/);
-  assert.match(ui, /Loaded now/);
+  // What is loaded, and its memory, come from "GPU now"'s reading of /api/gpu (gpu-panel.js paints the cards).
+  const gpu = fs.readFileSync(path.join(root, 'app/public/gpu-panel.js'), 'utf8');
+  assert.match(ui, /LocalAIGpu\?\.paintCards\(\)/);
+  assert.match(gpu, /fetch\('\/api\/gpu'/);
+  assert.match(gpu, /contextLength/);
+  assert.match(gpu, /sizeVramBytes/);
 });
 
 test('Attention flags inventory and default-model problems without treating idle unload as failure', () => {
   assert.match(ui, /Model list could not be verified/);
   assert.match(ui, /Configured default model is not installed/);
   assert.match(ui, /Active model residency is unavailable/);
-  assert.match(ui, /Ollama loads models on demand and may unload them after idle time/);
+  assert.match(ui, /Ollama loads a model when asked and may unload it after idle time/);
 
   const attentionStart = ui.indexOf('function attentionItems');
   const attentionEnd = ui.indexOf('function renderAttention', attentionStart);

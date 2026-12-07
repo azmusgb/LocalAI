@@ -205,13 +205,14 @@ function createStatus(ctx) {
         default: MODEL,
         models: [MODEL],
         installed: [],
-        loaded: [],
+        // Not read, so unknown: null, never an empty list or 0 (available: false says the same of the installed list).
+        loaded: null,
         installedCount: 0,
-        loadedCount: 0,
+        loadedCount: null,
         runtimeAvailable: false,
         runtimeError: error,
         defaultInstalled: false,
-        defaultLoaded: false
+        defaultLoaded: null
       });
     }
   }
@@ -247,7 +248,8 @@ function createStatus(ctx) {
     const loadedNames = loadedText.map(x => `${x.name}${x.contextLength ? ` [ctx ${x.contextLength}]` : ''}`);
     const tagged = name => (String(name).includes(':') ? String(name) : `${name}:latest`); // Ollama lists a tagless name as :latest
     const answeringNow = answering && !loadedText.some(x => tagged(x.name) === tagged(answering)) ? `${answering} (answering this turn)` : '';
-    const loadedLine = failed('models') ? `${UNKNOWN}${answeringNow ? `, apart from ${answeringNow}` : ''}`
+    // The installed list can be read while the loaded one (/api/ps) is not: that is unknown too, not "none".
+    const loadedLine = failed('models') || textModels.runtimeAvailable === false ? `${UNKNOWN}${answeringNow ? `, apart from ${answeringNow}` : ''}`
       : [...loadedNames, answeringNow].filter(Boolean).join(', ') || 'none when this was checked (a model loads when it is asked to answer)';
     const serviceText = (snapshot?.services || []).map(x => `${x.name}:${x.state}${x.required === false ? ':optional' : ':core'}`).join(', ');
     return [
@@ -296,13 +298,13 @@ function createStatus(ctx) {
           default: MODEL,
           models: [],
           installed: [],
-          loaded: [],
+          loaded: null,
           installedCount: 0,
-          loadedCount: 0,
+          loadedCount: null,
           runtimeAvailable: false,
           runtimeError: String(modelResult.reason?.message || modelResult.reason || 'Model runtime unavailable'),
           defaultInstalled: false,
-          defaultLoaded: false
+          defaultLoaded: null
         };
     const changes = changeStore();
     const issues = issueStore();

@@ -328,12 +328,6 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
     return `${amount >= 10 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[index]}`;
   }
 
-  function formatRuntimeDate(value) {
-    if (!value) return '—';
-    const date = new Date(value);
-    return Number.isFinite(date.getTime()) ? date.toLocaleString() : '—';
-  }
-
 
   function ensureAttentionSurface() {
     const existing = document.getElementById('truthAttention');
@@ -365,6 +359,18 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
     return section;
   }
 
+  // gpu-panel.js loads on first use.
+  let gpuPanelScript = null;
+  function loadGpuPanel() {
+    return gpuPanelScript ||= new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = '/gpu-panel.js';
+      script.onload = () => resolve(window.LocalAIGpu);
+      script.onerror = () => { gpuPanelScript = null; script.remove(); resolve(null); };
+      document.head.append(script);
+    });
+  }
+
   function ensureModelsSurface() {
     const main = document.querySelector('main');
     if (!main) return null;
@@ -383,6 +389,7 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
           <button id="modelRuntimeRefresh" class="btn-outline" type="button">Refresh</button>
         </div>
         <div id="modelRuntimeSummary" class="model-runtime-summary" aria-live="polite"></div>
+        <section id="gpuPanel" class="ui-section gpu-panel" aria-labelledby="gpuHeading"><h2 id="gpuHeading">GPU now</h2><p class="ui-notice ui-notice--bad" hidden>Couldn’t load this. Open the page again to retry.</p></section>
         <div id="modelRouting" class="card" style="margin-top:12px"><div class="empty-state">Loading cloud model settings…</div></div>
         <div class="card model-download" style="margin-top:12px">
           <div class="section-head"><div><h2>Download a model</h2><p>From the Ollama library, stored on the Windows host. A 4B model is about 2.5 GB.</p></div></div>
@@ -402,7 +409,7 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
         </div>
         <div class="card" style="margin-top:12px">
           <div class="section-head">
-            <div><h2>Installed models</h2><p>Loaded now shows what is in memory. Idle models unload on their own.</p></div>
+            <div><h2>Installed models</h2><p>What is loaded right now is under GPU now. Idle models unload on their own.</p></div>
           </div>
           <div id="modelRuntimeList" class="model-runtime-list"><div class="empty-state">Loading models…</div></div>
           <div id="modelRuntimeNote" class="model-runtime-note">A model doesn’t need to be loaded to be used: Ollama loads it when asked.</div>
@@ -419,6 +426,12 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
         if (cancel) modelPost('/api/models/pull/cancel', { name: cancel.dataset.pullCancel }).finally(pollModelPulls);
       });
       section.querySelector('#modelRuntimeList')?.addEventListener('click', onModelRemoveClick);
+      const gpuHost = section.querySelector('#gpuPanel');
+      const showGpu = () => section.classList.contains('active') && loadGpuPanel().then((gpu) => {
+        if (gpu) gpu.mount(gpuHost); else gpuHost.lastElementChild.hidden = false;
+      });
+      new MutationObserver(showGpu).observe(section, { attributes: true, attributeFilter: ['class'] });
+      showGpu();
       pollModelPulls();
     }
 
@@ -696,17 +709,13 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
     if (!summary || !list || !note) return;
 
     const installed = Array.isArray(models?.installed) ? models.installed : [];
-    const loaded = Array.isArray(models?.loaded) ? models.loaded : [];
     const configured = models?.default || '—';
-    const runtimeLabel = models?.runtimeAvailable === false ? 'Unavailable' : 'Live';
     // A list that couldn't be read has no count: "0" would say nothing is installed.
     const count = (n) => (models?.available === false ? 'Unknown' : Number(n));
 
     summary.innerHTML = `
       <div class="model-runtime-metric"><strong title="${esc(configured)}">${esc(configured)}</strong><span>Configured default</span></div>
-      <div class="model-runtime-metric"><strong>${count(models?.installedCount ?? installed.length)}</strong><span>Installed</span></div>
-      <div class="model-runtime-metric"><strong>${count(models?.loadedCount ?? loaded.length)}</strong><span>Loaded now</span></div>
-      <div class="model-runtime-metric" data-diagnostic><strong>${runtimeLabel}</strong><span>Loaded list</span></div>`;
+      <div class="model-runtime-metric"><strong>${count(models?.installedCount ?? installed.length)}</strong><span>Installed</span></div>`;
 
     if (models?.available === false) {
       list.innerHTML = `<div class="model-runtime-note model-runtime-error"><strong>Model list unavailable</strong><div style="margin-top:4px">${esc(models.runtimeError || 'Could not read the list of models from Ollama.')}</div></div>`;
@@ -719,9 +728,10 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
     } else {
       list.replaceChildren();
       installed.forEach((item) => {
-        const runtime = item.runtime || loaded.find((candidate) => candidate.name === item.name) || null;
+        // Loaded state and memory rows are painted from GPU now's reading (gpu-panel.js); unknown until then.
         const card = document.createElement('article');
-        card.className = `model-runtime-card${item.loaded ? ' is-loaded' : ''}`;
+        card.className = 'model-runtime-card';
+        card.dataset.model = item.name || '';
 
         const head = document.createElement('div');
         head.className = 'model-runtime-head';
@@ -730,7 +740,8 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
         title.textContent = item.name || 'Unnamed model';
         const badge = document.createElement('span');
         badge.className = 'statuschip';
-        badge.textContent = item.loaded ? 'Loaded' : 'Installed';
+        badge.dataset.gpuCell = 'badge';
+        badge.textContent = 'Installed, loaded state unknown';
         head.append(title, badge);
 
         const meta = document.createElement('div');
@@ -751,11 +762,10 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
         details.className = 'model-runtime-details';
         const rows = [
           ['Model size', formatBytes(item.sizeBytes)],
-          ['VRAM resident', runtime ? formatBytes(runtime.sizeVramBytes) : 'Not loaded'],
-          ['Context', runtime?.contextLength ? runtime.contextLength.toLocaleString() : '—'],
-          ['Unload target', runtime?.expiresAt ? formatRuntimeDate(runtime.expiresAt) : '—']
+          ['VRAM resident', 'Unknown', 'vram'],
+          ['Context', 'Unknown', 'context']
         ];
-        rows.forEach(([label, value]) => {
+        rows.forEach(([label, value, gpuCell]) => {
           const cell = document.createElement('div');
           cell.className = 'model-runtime-detail';
           if (label !== 'Model size') cell.dataset.diagnostic = '';
@@ -763,6 +773,7 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
           key.textContent = label;
           const val = document.createElement('b');
           val.textContent = value;
+          if (gpuCell) val.dataset.gpuCell = gpuCell;
           cell.append(key, val);
           details.appendChild(cell);
         });
@@ -779,28 +790,26 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
         card.appendChild(actions);
         list.appendChild(card);
       });
+      window.LocalAIGpu?.paintCards();
     }
 
     if (models?.default && models.defaultInstalled === false) {
       note.classList.add('model-runtime-error');
       note.textContent = `Configured default ${models.default} is not installed. Requests that use the default can fail until it is installed or another default is chosen.`;
-    } else if (models?.runtimeAvailable === false) {
-      note.classList.add('model-runtime-error');
-      note.textContent = `The installed models are known, but which ones are loaded is not: ${models.runtimeError || 'Ollama /api/ps unavailable.'}`;
     } else {
       note.classList.remove('model-runtime-error');
-      note.textContent = Number(models?.loadedCount || 0) === 0
-        ? 'No model is resident right now. This is normal: Ollama loads models on demand and may unload them after idle time.'
-        : 'Loaded means in memory right now. Installed models stay available when they are not loaded.';
+      note.textContent = 'Loaded means in memory right now. Installed models stay available when they are not loaded: Ollama loads a model when asked and may unload it after idle time.';
     }
   }
 
   async function refreshModelsSurface() {
     const refresh = document.getElementById('modelRuntimeRefresh');
+    // Busy, not disabled: a disabled button drops keyboard focus.
     if (refresh) {
-      refresh.disabled = true;
+      refresh.setAttribute('aria-busy', 'true');
       refresh.textContent = 'Refreshing…';
     }
+    window.LocalAIGpu?.refresh();
     try {
       const response = await fetch('/api/models', { cache: 'no-store', headers: { Accept: 'application/json' } });
       const models = await response.json();
@@ -814,16 +823,14 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
       renderModelsSurface({
         available: false,
         default: lastTruthSnapshot?.models?.default || '—',
-        installed: [],
-        loaded: [],
-        installedCount: 0,
-        loadedCount: 0,
-        runtimeAvailable: false,
+        // Nothing was read: null, not an empty list and a zero.
+        installed: null,
+        installedCount: null,
         runtimeError: String(error.message || error)
       });
     } finally {
       if (refresh) {
-        refresh.disabled = false;
+        refresh.removeAttribute('aria-busy');
         refresh.textContent = 'Refresh';
       }
     }
@@ -907,7 +914,7 @@ document.addEventListener('DOMContentLoaded',()=>init().catch(e=>notice('error',
       }
     }
   }
-  window.LocalAIModels = { startPull: startModelPull };
+  window.LocalAIModels = { startPull: startModelPull, gpu: loadGpuPanel };
 
   // One failed check is often a blip (a restart on the way, a dropped request): look again shortly before saying so.
   let truthFailures = 0;

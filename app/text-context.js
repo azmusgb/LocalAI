@@ -153,6 +153,8 @@ function createModelUsageTracker() {
     activeCount() { return total; },
     isActive(model) { return (counts.get(String(model || '').trim()) || 0) > 0; },
     isGpuReserved() { return gpuReserved > 0; },
+    // Text requests waiting for the image reservation to be released (GET /api/gpu shows the count).
+    gpuWaiterCount() { return gpuWaiters.length; },
     tryReserveGpu() {
       if (total > 0 || gpuReserved > 0) {
         return { ok: false, activeModels: [...counts.keys()], gpuReserved: gpuReserved > 0 };
