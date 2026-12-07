@@ -3339,7 +3339,7 @@ function addressesHtml(list){
 }
 async function phoneHtml(remote){
  if(!matchMedia('(pointer: fine)').matches)return '';
- try{await import('./qr.js')}catch{return '<p class="meta">Phone setup QR codes could not load. Use the connection addresses above.</p>'}
+ try{await import('/qr.js')}catch{return '<p class="meta">Phone setup QR codes could not load. Use the connection addresses above.</p>'}
  const qr=(url,label)=>{try{return root.LocalAIQR.svg(url,label)}catch{return ''}};
  const away=remote?`<li class="secure-phone__away"><p><b>Away from home.</b> With the Tailscale app installed and signed in on the phone, scan to open <b>${esc(`https://${remote}/`)}</b>. It uses the same certificate, so do steps 1 and 2 first.</p>${qr(`https://${remote}/`,'QR code: open Local AI away from home')}</li>`:'';
  if(isLocal)return `<details class="secure-phone"><summary>Set up a phone or tablet</summary><p class="meta">Open this page using the computer's network address (for example <b>https://&lt;its IP address&gt;</b>) and the codes to scan appear here.</p>${away?`<ol class="secure-phone__steps">${away}</ol>`:''}</details>`;
