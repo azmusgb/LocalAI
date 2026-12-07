@@ -115,6 +115,9 @@ if (-not (Test-Path -LiteralPath $Out)) {
 $bytewise = [Text.Encoding]::GetEncoding(28591); $utf8 = New-Object Text.UTF8Encoding($false)
 function AsBytes([string]$Text) { $bytewise.GetString($utf8.GetBytes($Text)) }
 $original = [IO.File]::ReadAllBytes($Out)
+# UTF-16 (what Windows PowerShell's > and Out-File write) has a NUL in every character: compose can't read it, and UTF-8
+# lines added to it would spoil it for good.
+if ([Array]::IndexOf($original, [byte]0) -ge 0) { throw "$Out is not UTF-8 text (it holds a NUL byte, as a UTF-16 file does); nothing was changed. Save it as UTF-8 and run this again" }
 $text = $bytewise.GetString($original)
 $bom = if ($text.StartsWith("$([char]0xEF)$([char]0xBB)$([char]0xBF)", [StringComparison]::Ordinal)) { 3 } else { 0 }
 $segments = [System.Collections.Generic.List[string]]::new()
@@ -136,6 +139,8 @@ foreach ($name in $take) { if (@($running.Keys) -cnotcontains $name) { throw "-T
 $kept = @(); $differs = @(); $added = @(); $adopted = @(); $unset = @(); $unwritable = @(); $append = @()
 foreach ($name in @($running.Keys)) {
     $value = $running[$name]; $wanted = $take -ccontains $name
+    # Compose reads an indented or `export` line as an assignment too, and a later one would win over the line changed here.
+    if ($wanted -and $elsewhere.ContainsKey($name)) { throw "-TakeRunning ${name}: it is also on a line this script does not understand; edit that line by hand" }
     if ($wanted -and $value -eq '') { throw "-TakeRunning ${name}: the running containers hold no value for it" }
     $line = LineFor $name $value
     if ($wanted -and $null -eq $line) { throw "-TakeRunning ${name}: its running value has a quote or backslash; set it by hand" }
@@ -147,7 +152,7 @@ foreach ($name in @($running.Keys)) {
         elseif ($wanted) { $segments[$at[$name]] = (AsBytes $line) + ($segments[$at[$name]] -replace '^[^\r\n]*', ''); $adopted += $name }
         else { $kept += $name; $differs += $name }
     }
-    elseif ($elsewhere.ContainsKey($name)) { if ($wanted) { throw "-TakeRunning ${name}: it is on a line this script does not understand; edit that line by hand" } }
+    elseif ($elsewhere.ContainsKey($name)) { }
     elseif ($value -eq '' -or (-not $wanted -and $default.ContainsKey($name) -and $value -ceq $default[$name])) { $unset += $name }
     elseif ($null -eq $line) { $unwritable += $name }
     else { $append += (AsBytes $line); if ($wanted) { $adopted += $name } else { $added += $name } }
@@ -185,4 +190,7 @@ try {
     # One step: the original becomes the backup (keeping its permissions) and the candidate takes its name.
     [IO.File]::Replace($candidate, $Out, $backup)
 } catch { Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue; throw }
+# The swap can leave the replaced file's permissions on the new one, so they are set again rather than assumed.
+& icacls $Out /inheritance:r /grant:r "${env:USERNAME}:F" /grant:r 'SYSTEM:F' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "$Out was written (the file as it was is $backup), but icacls could not restrict it: check who can read it" }
 "Wrote $Out; the file as it was is $backup"

@@ -284,6 +284,37 @@ try {
         Assert-True ($utf8.GetString([IO.File]::ReadAllBytes($f.Out)).EndsWith("OTHER_WRITER=zzv-other`n")) 'The other writer''s line was lost'
         Assert-True ((Get-Leftovers).Count -eq 0) "Left behind: $(Get-Leftovers)"
     }
+    Test-Case 'merge: a UTF-16 file is refused, an empty value equal to compose''s default is not a difference, and the result is restricted again' {
+        $f = New-Fixture
+        $utf16 = [byte[]](0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes("LOCALAI_HOST_IP=10.9.8.7`r`nN8N_ENCRYPTION_KEY=zzv-n8n`r`n")
+        [IO.File]::WriteAllBytes($f.Out, $utf16)
+        Assert-Throws { Invoke-Export } 'NUL byte'
+        Assert-True (Same-Bytes $utf16 ([IO.File]::ReadAllBytes($f.Out))) 'The UTF-16 file changed'
+        Assert-True ((Get-Leftovers).Count -eq 0 -and $f.ComposeCalls.Count -eq 0) "Left behind: $(Get-Leftovers)"
+        # The containers run LOCALAI_KEEP_ALIVE=30m, compose's default: an empty line in the file means the same.
+        $g = New-Fixture; Set-ExistingFile | Out-Null; [IO.File]::AppendAllText($g.Out, "LOCALAI_KEEP_ALIVE=`r`n")
+        $report = Invoke-Export @{ DryRun = $true }
+        Assert-True ((Get-Listed $report 'Kept') -ccontains 'LOCALAI_KEEP_ALIVE' -and (Get-Listed $report 'Differs') -cnotcontains 'LOCALAI_KEEP_ALIVE') 'An empty value was reported as differing from the default it stands for'
+        $h = New-Fixture; Set-ExistingFile | Out-Null
+        Invoke-Export | Out-Null
+        $last = $h.Acl[$h.Acl.Count - 1]
+        Assert-True ($last.Path -eq $h.Out -and $last.Length -gt 0 -and $last.Arguments -match '/inheritance:r') 'The merged file was not restricted after the swap'
+    }
+    Test-Case 'merge: an existing backup is never overwritten, and -TakeRunning refuses a name that is also on a line not understood' {
+        $f = New-Fixture; $original = Set-ExistingFile
+        $stamp = Get-Date
+        foreach ($s in 0..5) { [IO.File]::WriteAllText("$($f.Out).bak-$($stamp.AddSeconds($s).ToString('yyyyMMdd-HHmmss'))", 'earlier backup') }
+        Assert-Throws { Invoke-Export } 'already there'
+        Assert-True (Same-Bytes $original ([IO.File]::ReadAllBytes($f.Out))) 'The file changed'
+        Assert-True (@(Get-Leftovers | Where-Object { $_ -notmatch '\.bak-' }).Count -eq 0) "Left behind: $(Get-Leftovers)"
+        foreach ($s in 0..5) { Assert-True ([IO.File]::ReadAllText("$($f.Out).bak-$($stamp.AddSeconds($s).ToString('yyyyMMdd-HHmmss'))") -ceq 'earlier backup') 'An earlier backup was overwritten' }
+        # Compose reads the indented line as the last assignment, so changing the first one would do nothing.
+        $g = New-Fixture; Set-ExistingFile | Out-Null; [IO.File]::AppendAllText($g.Out, "  SEARXNG_SECRET=zzv-indented`r`n")
+        $g.Containers['local-ai-searxng'] = @('SEARXNG_SECRET=zzv-searx-running'); $originalG = [IO.File]::ReadAllBytes($g.Out)
+        Assert-Throws { Invoke-Export @{ TakeRunning = @('SEARXNG_SECRET') } } '-TakeRunning SEARXNG_SECRET'
+        Assert-True (Same-Bytes $originalG ([IO.File]::ReadAllBytes($g.Out))) 'The file changed'
+        Assert-True ((Get-Leftovers).Count -eq 0) "Left behind: $(Get-Leftovers)"
+    }
     Test-Case 'a container that cannot be read fails the export and leaves the file' {
         foreach ($container in @('local-ai-appliance', 'local-ai-sandbox-api')) {
             $f = New-Fixture; $original = Set-ExistingFile; $f.InspectFails = @($container)
@@ -295,7 +326,7 @@ try {
             Assert-True (-not (Test-Path -LiteralPath $g.Out)) 'A fresh export wrote a file without that container'
         }
     }
-    Test-Case 'merge: a name compose requires that is in neither the file nor the containers is reported, not fatal' {
+    Test-Case 'merge: a name compose requires that is in neither the file nor the containers is named in the report (real compose then refuses the file)' {
         $f = New-Fixture; Set-ExistingFile | Out-Null; $f.Containers['local-ai-sandbox-api'] = @('SANDBOX_API_KEYS=zzv-sandbox-keys')
         $report = Invoke-Export @{ DryRun = $true }
         Assert-Listed $report 'WARNING: required by compose.yml' @('SANDBOX_API_RUNNER_REGISTRATION_TOKEN', 'SANDBOX_API_RUNNER_API_KEY')
