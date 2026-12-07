@@ -41,14 +41,16 @@ const failureDetail = e => String(e?.message || errorCodes(e)[0] || 'error');
 const errorText = e => { const detail = failureDetail(e).slice(0, 200), code = errorCodes(e)[0]; return code && !detail.includes(code) ? `${detail} (${code})` : detail; };
 
 // The one failed Ollama read that lets an image start: nothing is listening at Ollama's address, so no model of its can
-// be resident. True only when every address tried refused the connection, or the address is a port fetch never sends to
-// ("bad port": a setting, such as the tests' port 9, not an observation). A name that resolves to two addresses where one
-// refuses and the other times out is NOT this: the slow one may be Ollama under load. HTTP errors, timeouts, DNS failures
-// and replies that make no sense are never this either; they refuse the image.
+// be resident. True only when an address refused the connection and no address tried failed any other way, apart from
+// having no route at all (ENETUNREACH), or when the address is a port fetch never sends to ("bad port": a setting, such
+// as the tests' port 9, not an observation). The no-route case is the appliance itself: host.docker.internal resolves
+// to an IPv4 address that reaches the host and an IPv6 one with no route, so a stopped Ollama answers ECONNREFUSED plus
+// ENETUNREACH. One address refusing while another times out is NOT this: the slow one may be Ollama under load. HTTP
+// errors, timeouts, DNS failures, unreachable hosts and replies that make no sense are never this; they refuse the image.
 function ollamaNotRunning(e) {
   if (/\bbad port\b/i.test(String(e?.cause?.message || ''))) return true;
   const codes = errorCodes(e);
-  return codes.length > 0 && codes.every(c => c === 'ECONNREFUSED');
+  return codes.includes('ECONNREFUSED') && codes.every(c => c === 'ECONNREFUSED' || c === 'ENETUNREACH');
 }
 
 // One item of ComfyUI's /queue is [number, prompt_id, prompt, extra_data, outputs_to_execute]. It is Local AI's own by a

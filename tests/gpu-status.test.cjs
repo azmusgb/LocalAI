@@ -247,6 +247,12 @@ test('ollamaNotRunning: only a refusal from every address tried, or a port fetch
   assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'ETIMEDOUT')), false);
   assert.equal(ollamaNotRunning(netError('ETIMEDOUT', 'ECONNREFUSED')), false);
   assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'EHOSTUNREACH')), false);
+  // The appliance: host.docker.internal is an IPv4 address that reaches the host and an IPv6 one with no route.
+  assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'ENETUNREACH')), true);
+  assert.equal(ollamaNotRunning(netError('ENETUNREACH', 'ECONNREFUSED')), true);
+  assert.equal(ollamaNotRunning(netError('ENETUNREACH')), false, 'no route alone is not a refusal');
+  assert.equal(ollamaNotRunning(netError('ENETUNREACH', 'ETIMEDOUT')), false);
+  assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'ENETUNREACH', 'ETIMEDOUT')), false);
   for (const code of ['ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EHOSTUNREACH', 'EAI_AGAIN']) assert.equal(ollamaNotRunning(netError(code)), false, code);
   assert.equal(ollamaNotRunning(new Error('Request timed out')), false);
   assert.equal(ollamaNotRunning(new SyntaxError('Unexpected token')), false);
@@ -332,6 +338,8 @@ const SCENARIOS = [
   ['Ollama model with no name', { ps: { models: [{ size: 1 }] } }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']],
   ['Ollama refused on one address and timed out on the other', { ps: netError('ECONNREFUSED', 'ETIMEDOUT') }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']],
   ['Ollama not running (refused on every address)', { ps: netError('ECONNREFUSED', 'ECONNREFUSED') }, {}, [false, null]],
+  ['Ollama not running, as the appliance sees it (IPv4 refused, IPv6 has no route)', { ps: netError('ECONNREFUSED', 'ENETUNREACH') }, {}, [false, null]],
+  ['Ollama timed out on IPv4 while IPv6 has no route', { ps: netError('ETIMEDOUT', 'ENETUNREACH') }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']],
   ['both unreadable', { ps: 503, queue: 500 }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']]
 ];
 for (const [name, init, opts, [refuse, code]] of SCENARIOS) {
