@@ -3337,8 +3337,9 @@ function addressesHtml(list){
  const away=list.some(a=>/tailscale/i.test(String(a.label||'')));
  return `<div class="secure-addresses"><dl>${rows}</dl>${away?'<p class="meta">Add to Home Screen from the Tailscale address to use Local AI anywhere. It works at home too, with Tailscale turned on on the phone.</p>':''}</div>`;
 }
-function phoneHtml(remote){
- if(!(matchMedia('(pointer: fine)').matches&&root.LocalAIQR))return '';
+async function phoneHtml(remote){
+ if(!matchMedia('(pointer: fine)').matches)return '';
+ try{await import('/qr.js')}catch{return '<p class="meta">Phone setup QR codes could not load. Use the connection addresses above.</p>'}
  const qr=(url,label)=>{try{return root.LocalAIQR.svg(url,label)}catch{return ''}};
  const away=remote?`<li class="secure-phone__away"><p><b>Away from home.</b> With the Tailscale app installed and signed in on the phone, scan to open <b>${esc(`https://${remote}/`)}</b>. It uses the same certificate, so do steps 1 and 2 first.</p>${qr(`https://${remote}/`,'QR code: open Local AI away from home')}</li>`:'';
  if(isLocal)return `<details class="secure-phone"><summary>Set up a phone or tablet</summary><p class="meta">Open this page using the computer's network address (for example <b>https://&lt;its IP address&gt;</b>) and the codes to scan appear here.</p>${away?`<ol class="secure-phone__steps">${away}</ol>`:''}</details>`;
@@ -3358,7 +3359,7 @@ async function render(card){
  else{const ok=await trusted();state=ok?'ready':'todo';detail=ok?`This device already trusts Local AI's certificate. Switch to <a href="${esc(httpsUrl)}">${esc(httpsUrl)}</a>.`:'This page uses plain HTTP, so other devices on the network could read what you send, and some features (copy to clipboard, installing as an app, signing PowerShell jobs) are unavailable.'}
  card.dataset.state=state;
  card.innerHTML=`<div class="secure-head"><span class="secure-dot" aria-hidden="true"></span><div><h2>Secure connection</h2><p>${detail}</p></div></div>${addressesHtml(addresses)}
- ${state==='todo'?`<details class="secure-setup"><summary>Set up HTTPS on this device</summary><ol class="secure-steps"><li><a class="btn-primary" href="${esc(caUrl)}" download>Download the certificate</a> <span class="meta">Local AI's own certificate authority. Its private key never leaves the Local AI computer, which uses it only to sign Local AI's certificate.</span></li><li>Trust it on this device:<dl>${stepsHtml()}</dl></li><li>Open <a href="${esc(httpsUrl)}">${esc(httpsUrl)}</a>. To use the name <b>localai.home.arpa</b>, add it for ${esc(host)} in your router's DNS settings.</li></ol>${nudgeOff()?'':'<button type="button" class="btn-outline secure-nudge-off">Don\'t remind me on Home</button>'}</details>`:''}${phoneHtml(remote)}`;
+ ${state==='todo'?`<details class="secure-setup"><summary>Set up HTTPS on this device</summary><ol class="secure-steps"><li><a class="btn-primary" href="${esc(caUrl)}" download>Download the certificate</a> <span class="meta">Local AI's own certificate authority. Its private key never leaves the Local AI computer, which uses it only to sign Local AI's certificate.</span></li><li>Trust it on this device:<dl>${stepsHtml()}</dl></li><li>Open <a href="${esc(httpsUrl)}">${esc(httpsUrl)}</a>. To use the name <b>localai.home.arpa</b>, add it for ${esc(host)} in your router's DNS settings.</li></ol>${nudgeOff()?'':'<button type="button" class="btn-outline secure-nudge-off">Don\'t remind me on Home</button>'}</details>`:''}${await phoneHtml(remote)}`;
  card.querySelector('.secure-nudge-off')?.addEventListener('click',e=>{try{localStorage.setItem(NUDGE_KEY,'1')}catch{}e.currentTarget.replaceWith(Object.assign(document.createElement('p'),{className:'meta',textContent:'Home won\'t remind you on this device.'}))});
  focusSetup(card);
 }
