@@ -146,16 +146,21 @@ test('a timed-out image that still holds the GPU says chat waits for it, and unt
   const refusal = { refuse: true, code: 'GPU_BUSY', reason: 'GPU is still held by Local AI\'s earlier image job.', until: null };
   const d = say(reading({ state: 'image_unresolved', image, wouldRefuseImage: refusal }));
   assert.equal(d.now.text, 'ComfyUI is still working on an earlier Local AI image', 'held by a job nobody waits for is not "drawing an image"');
-  assert.match(d.images.lines.at(-1), /^Chat waits for it to finish, until \d{1,2}[:.]07.* at the latest$/);
+  assert.match(d.images.lines.at(-1), /^Chat and other text work can't start until it finishes, or \d{1,2}[:.]07.* at the latest$/);
   assert.ok(d.images.lines.includes('1 Local AI request is waiting for the GPU'));
   assert.deepEqual(d.admission.lines, ['Wait for that image to finish.']);
 
   // Past the bound, or after a restart, nothing is held: the line is not shown.
   for (const free of [{ ...job, holdsReservation: false, holdUntil: null }, { promptId: 'c0ffee-1', runId: null, since: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]) {
-    assert.doesNotMatch(everything(say(reading({ state: 'image_unresolved', image: { ...image, reserved: false, waiters: 0, unresolved: [free] }, wouldRefuseImage: refusal }))), /Chat wait/);
+    assert.doesNotMatch(everything(say(reading({ state: 'image_unresolved', image: { ...image, reserved: false, waiters: 0, unresolved: [free] }, wouldRefuseImage: refusal }))), /can't start/);
   }
   // A hold with no readable time still says chat waits, without inventing one.
-  assert.equal(say(reading({ state: 'image_unresolved', image: { ...image, unresolved: [{ ...job, holdUntil: null }] }, wouldRefuseImage: refusal })).images.lines.at(-1), 'Chat waits for it to finish');
+  assert.equal(say(reading({ state: 'image_unresolved', image: { ...image, unresolved: [{ ...job, holdUntil: null }] }, wouldRefuseImage: refusal })).images.lines.at(-1), 'Chat and other text work can\'t start until it finishes');
+  // An out-of-date reading says what was so, not what is.
+  assert.match(say({ ...reading({ state: 'image_unresolved', image, wouldRefuseImage: refusal }), stale: true, age_ms: 7200 }).images.lines.at(-1), /^Chat and other text work couldn't start until it finished, or /);
+  // Two earlier images: "it" would not say which.
+  const two = say(reading({ state: 'image_unresolved', image: { ...image, unresolved: [job, { promptId: 'c0ffee-1', runId: null, since: null, inQueue: 'pending', recognisedBy: 'client_id', ownership: 'client_id_only' }] }, wouldRefuseImage: refusal }));
+  assert.match(two.images.lines.at(-1), /^Chat and other text work can't start until one of them finishes, or /);
 });
 
 test('another client\'s image job is named as theirs', () => {
