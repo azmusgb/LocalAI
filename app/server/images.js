@@ -3,7 +3,14 @@
 // Images: the engines and checkpoints, generating through ComfyUI (with prompt enhancing and uploads), and serving the pictures.
 // Moved from server.js unchanged (the server split: docs/superpowers/specs/2026-10-18-server-split-design.md). ctx holds
 // what this code uses from the rest of the server.
-function createImages(ctx) {
+const { COMFY_CLIENT_ID, REASONS, classifyComfyQueue } = require('../gpu');
+
+// timing is for tests: the clock, the waits between checks and the job's time limit, so a timeout takes milliseconds.
+function createImages(ctx, timing = {}) {
+  const now = timing.now || (() => Date.now());
+  const sleep = timing.sleep || (ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); }));
+  const HISTORY_POLL_MS = timing.historyPollMs ?? 1000;
+  const QUEUE_POLL_MS = timing.queuePollMs ?? 5000;
   const { COMFY_URL, IMAGE_ESTIMATES, IMAGE_PROMPT_MODEL, MODEL, OLLAMA_URL, URL, buildImageModelCatalog, cleanRunId, comfyOptions, fetchWithTimeout, getCheckpointNames, imageEngines, json, modelFetchWithTimeout, readBody, recordActivity, recordArtifact, runLedger, titleFromText, unloadTextModel, unloadResidentModels, warmTextModel, modelUsageTracker, checkExternalGpuBusy, exclusiveGpu } = ctx;
   // Every model list the image engines need, from ComfyUI's object_info. A node type that isn't installed
   // (UnetLoaderGGUF before ComfyUI-GGUF) just yields an empty list. UNETLoader lists models/diffusion_models and
@@ -49,8 +56,8 @@ function createImages(ctx) {
     return Math.max(min, Math.min(max, Math.round(n)));
   }
   async function pollComfyHistory(promptId, timeoutMs = 180000) {
-    const end = Date.now() + timeoutMs;
-    while (Date.now() < end) {
+    const end = now() + timeoutMs;
+    while (now() < end) {
       // ComfyUI can stop answering for a while when it loads a big model (Z-Image's 12 GB file on the 6 GB GPU took
       // over 7 s), so a slow or failed check means "not done yet", not a failed image; only `end` gives up.
       try {
@@ -60,7 +67,7 @@ function createImages(ctx) {
           if (j && j[promptId]) return j[promptId];
         }
       } catch {}
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await sleep(HISTORY_POLL_MS);
     }
     const error = new Error(`Image generation timed out after ${Math.round(timeoutMs / 1000)} seconds`);
     error.code = 'COMFY_TIMEOUT';
@@ -100,25 +107,90 @@ function createImages(ctx) {
     const j = await r.json();
     return j.subfolder ? `${j.subfolder}/${j.name}` : j.name;
   }
+  // Local AI's own ComfyUI prompts, in memory only (nothing is persisted; after a restart ComfyUI's /queue still shows
+  // them under Local AI's client id). waitingPrompts are the ones a request is waiting for. unresolvedJobs are ones Local
+  // AI stopped waiting for (a timeout on a shared GPU) that ComfyUI may still be running: such a job is not over, is not
+  // someone else's, and is never stopped from here (ComfyUI's interrupt and queue clear act on every client's work).
+  const waitingPrompts = new Set();
+  const unresolvedJobs = new Map(); // promptId -> { promptId, runId, since, holdUntil, release, checkedAt, checkError }
+  const holdsReservation = () => [...unresolvedJobs.values()].some(job => job.release);
+  // Over: ComfyUI's queue no longer lists it. Its hold on the GPU (if it still has one) goes with it.
+  function resolveJob(job) {
+    if (unresolvedJobs.get(job.promptId) === job) unresolvedJobs.delete(job.promptId);
+    releaseHold(job);
+  }
+  function releaseHold(job) {
+    const release = job.release;
+    job.release = null;
+    if (release) { try { release(); } catch {} }
+  }
+  // true: /queue lists the prompt; false: /queue answered and does not; null: no usable answer (which is not "finished").
+  async function promptListed(job) {
+    job.checkedAt = new Date(now()).toISOString();
+    try {
+      const r = await fetchWithTimeout(`${COMFY_URL}/queue`, { method: 'GET' }, 5000);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const queue = classifyComfyQueue(await r.json(), { ownPromptIds: [job.promptId] });
+      if (!queue) throw new Error('ComfyUI queue response is malformed');
+      job.checkError = null;
+      return queue.items.some(item => item.promptId === job.promptId);
+    } catch (e) {
+      job.checkError = String(e?.message || e).slice(0, 200);
+      return null;
+    }
+  }
+  // While ComfyUI still lists a job Local AI stopped waiting for, the job keeps the image's GPU reservation, so text does
+  // not start on a GPU that is still rendering. A bounded poll (GET only): it ends when the queue no longer lists the
+  // prompt, or at holdUntil (the job's own time limit again), when the reservation is released so chat is not blocked
+  // for good. Past that the job stays unresolved, and image admission still refuses while /queue shows it.
+  async function watchUnresolved(job) {
+    try {
+      while (unresolvedJobs.get(job.promptId) === job && job.release) {
+        await sleep(QUEUE_POLL_MS);
+        if (unresolvedJobs.get(job.promptId) !== job) return;
+        if (await promptListed(job) === false) return resolveJob(job);
+        if (now() >= job.holdUntil) return releaseHold(job);
+      }
+    } catch { releaseHold(job); }
+  }
+  const ownImageJobs = {
+    // Every prompt id Local AI knows to be its own: ComfyUI's queue is matched against these first, the client id second.
+    promptIds: () => [...waitingPrompts, ...unresolvedJobs.keys()],
+    // A queue reading (gpu.js classifyComfyQueue) from an admission check: an unresolved job it no longer lists is over.
+    observeQueue(queue) {
+      const listed = new Set((queue?.items || []).map(item => item.promptId).filter(Boolean));
+      for (const job of [...unresolvedJobs.values()]) if (!listed.has(job.promptId)) resolveJob(job);
+    },
+    snapshot: () => ({
+      active: imageJobsActive > 0,
+      waiting: [...waitingPrompts],
+      unresolved: [...unresolvedJobs.values()].map(job => ({ promptId: job.promptId, runId: job.runId, since: job.since, holdsReservation: !!job.release, holdUntil: new Date(job.holdUntil).toISOString(), checkedAt: job.checkedAt, checkError: job.checkError }))
+    })
+  };
   async function runComfyGraph(workflow, timeoutMs) {
     const queued = await fetchWithTimeout(`${COMFY_URL}/prompt`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: workflow, client_id: 'local-ai-appliance' })
+      body: JSON.stringify({ prompt: workflow, client_id: COMFY_CLIENT_ID })
     }, 10000);
     const qraw = await queued.text();
     if (!queued.ok) throw new Error(`Image queue HTTP ${queued.status}: ${qraw.slice(0, 500)}`);
     const q = JSON.parse(qraw);
     if (!q.prompt_id) throw new Error('Image service did not return a prompt ID');
     let history;
+    waitingPrompts.add(q.prompt_id);
     try {
       history = await pollComfyHistory(q.prompt_id, timeoutMs);
     } catch (e) {
       if (e?.code === 'COMFY_TIMEOUT' && exclusiveGpu) {
         // Image graphs are serialized below, so this interrupt is scoped to Local AI's one active graph.
         try { await fetchWithTimeout(`${COMFY_URL}/interrupt`, { method: 'POST' }, 7000); } catch {}
+      } else if (e?.code === 'COMFY_TIMEOUT') {
+        // A shared GPU: ComfyUI is left alone and goes on rendering. Remember the prompt as Local AI's unresolved job.
+        const at = now();
+        unresolvedJobs.set(q.prompt_id, { promptId: q.prompt_id, runId: null, since: new Date(at).toISOString(), holdUntil: at + timeoutMs, release: null, checkedAt: null, checkError: null });
       }
       throw e;
-    }
+    } finally { waitingPrompts.delete(q.prompt_id); }
     const failure = history.status?.status_str === 'error' ? (history.status.messages || []).find(m => m[0] === 'execution_error')?.[1] : null;
     if (failure) {
       const error = new Error(`ComfyUI ${failure.node_type ? `${failure.node_type} ` : ''}${failure.node_id !== undefined ? `node ${failure.node_id}: ` : ''}${failure.exception_message || failure.exception_type || 'execution error'}`.slice(0, 1000));
@@ -162,6 +234,7 @@ function createImages(ctx) {
   async function apiGenerateImage(req, res) {
     let execution = null;
     let tookGpu = false;
+    let timedOutPrompt = null;
     let releaseGpuReservation = () => {};
     try {
       const body = await readBody(req, 30 * 1024 * 1024);
@@ -216,7 +289,7 @@ function createImages(ctx) {
       if (typeof modelUsageTracker?.tryReserveGpu === 'function') {
         const reservation = modelUsageTracker.tryReserveGpu();
         if (!reservation.ok) {
-          const err = new Error(reservation.gpuReserved ? 'GPU is reserved by another image job. Retry after it finishes.' : `GPU is busy with active local inference (${reservation.activeModels.join(', ')}). Wait for it to finish or cancel it before generating images.`);
+          const err = new Error(reservation.gpuReserved ? (holdsReservation() ? REASONS.ownImageHeld : REASONS.imageReserved) : REASONS.activeInference(reservation.activeModels));
           err.status = 503;
           err.code = 'GPU_BUSY';
           throw err;
@@ -225,7 +298,7 @@ function createImages(ctx) {
       } else {
         const activeModels = typeof modelUsageTracker?.activeModels === 'function' ? modelUsageTracker.activeModels() : [];
         if (activeModels.length > 0) {
-          const err = new Error(`GPU is busy with active local inference (${activeModels.join(', ')}). Wait for it to finish or cancel it before generating images.`);
+          const err = new Error(REASONS.activeInference(activeModels));
           err.status = 503;
           err.code = 'GPU_BUSY';
           throw err;
@@ -293,7 +366,7 @@ function createImages(ctx) {
       }
 
       const started = Date.now();
-      const timeoutMs = (engine.family === 'flux' || engine.family === 'zimage' ? 900000 : 420000) * count;
+      const timeoutMs = timing.imageTimeoutMs ?? (engine.family === 'flux' || engine.family === 'zimage' ? 900000 : 420000) * count;
       const results = [];
       let n = 0;
       for (const batch of imageEngines.batchesFor(engine, count)) {
@@ -329,13 +402,20 @@ function createImages(ctx) {
 
       json(res, 200, { promptId: results[0].promptId, ...common, imageUrl: images[0].imageUrl, seed: images[0].seed, images, familyLabel: engine.label, prompt: original, usedPrompt: styled.prompt, runId: execution.id, threadId: execution.threadId });
     } catch (e) {
+      if (e?.code === 'COMFY_TIMEOUT') timedOutPrompt = e.promptId;
       if (execution) runLedger.fail(execution.id, e);
       const run = execution ? { runId: execution.id } : {};
       if (e.status) return json(res, e.status, { error: e.message, ...(e.code ? { code: e.code } : {}), ...run });
       json(res, e.statusCode || 500, { error: String(e.message || e), ...(e.code ? { code: e.code } : {}), ...run });
     }
     finally {
-      try { releaseGpuReservation(); } catch {}
+      // A job Local AI stopped waiting for keeps the reservation until ComfyUI's queue no longer lists it (watchUnresolved).
+      const left = timedOutPrompt ? unresolvedJobs.get(timedOutPrompt) : null;
+      if (left) {
+        left.runId = execution?.id || null;
+        left.release = releaseGpuReservation;
+        watchUnresolved(left);
+      } else { try { releaseGpuReservation(); } catch {} }
       if (tookGpu && --imageJobsActive === 0 && !(modelUsageTracker?.activeCount?.() > 0) && !(modelUsageTracker?.isGpuReserved?.())) warmText();
     }
   }
@@ -359,7 +439,7 @@ function createImages(ctx) {
       json(res, 502, { error: String(e.message || e) });
     }
   }
-  return { apiCheckpoints, apiGenerateImage, apiImageModels, apiImageView, getImageModelLists, isImageActive: () => imageJobsActive > 0, warmText };
+  return { apiCheckpoints, apiGenerateImage, apiImageModels, apiImageView, getImageModelLists, isImageActive: () => imageJobsActive > 0 || holdsReservation(), ownImageJobs, warmText };
 }
 
 module.exports = { createImages };
