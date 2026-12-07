@@ -231,8 +231,9 @@ function createGpuStatus({ ollamaUrl, comfyUrl, fetchWithTimeout, tracker, exclu
     // the tracker is empty, which proves nothing), and the id is correlation, not proof: another instance or client
     // can use it.
     const listed = new Map((comfy.queue?.items || []).filter(i => i.promptId).map(i => [i.promptId, i]));
+    const unreadableItem = (comfy.queue?.items || []).some(i => !i.promptId); // it might be any recorded job
     const recorded = own.unresolved
-      .filter(j => !comfy.queue || listed.has(j.promptId) || j.holdsReservation)
+      .filter(j => !comfy.queue || listed.has(j.promptId) || j.holdsReservation || unreadableItem)
       .map(j => ({ promptId: j.promptId, runId: j.runId, since: j.since, holdsReservation: j.holdsReservation === true, holdUntil: j.holdUntil || null, inQueue: listed.get(j.promptId)?.phase || null, recognisedBy: 'prompt_id', ownership: 'tracked' }));
     const known = new Set([...own.waiting, ...own.unresolved.map(j => j.promptId)]);
     const orphans = own.active ? [] : (comfy.queue?.items || [])

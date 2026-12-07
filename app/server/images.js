@@ -132,17 +132,23 @@ function createImages(ctx, timing = {}) {
   // older than a day.
   function rememberUnresolved(promptId, timeoutMs) {
     const at = now();
+    const earlier = unresolvedJobs.get(promptId);
+    if (earlier) dropJob(earlier); // never replace a record that may hold the reservation
     unresolvedJobs.set(promptId, { promptId, runId: null, since: new Date(at).toISOString(), at, holdMs: Math.min(Math.max(0, Number(timeoutMs) || 0), HOLD_MAX_MS), holdUntil: null, release: null });
     for (const job of [...unresolvedJobs.values()]) if (at - job.at > UNRESOLVED_MAX_AGE_MS) dropJob(job);
     for (const job of [...unresolvedJobs.values()].slice(0, Math.max(0, unresolvedJobs.size - UNRESOLVED_MAX))) dropJob(job);
   }
-  // true: /queue lists the prompt; false: /queue answered and does not; null: no usable answer (which is not "finished").
-  async function promptListed(promptId) {
+  // A queue reading says a prompt is gone only if every item in it could be read: one with no prompt id might be it.
+  const missingFrom = (queue, promptId) => !queue.items.some(item => item.promptId === promptId || !item.promptId);
+  // true: /queue lists the prompt; false: /queue answered, every item was readable and none is it; null: no usable
+  // answer (which is not "finished").
+  async function promptListed(promptId, limitMs) {
     try {
-      const r = await fetchWithTimeout(`${COMFY_URL}/queue`, { method: 'GET' }, 5000);
+      const r = await fetchWithTimeout(`${COMFY_URL}/queue`, { method: 'GET' }, Math.max(1, Math.min(5000, limitMs)));
       if (!r.ok) { await r.body?.cancel?.().catch(() => {}); return null; }
       const queue = classifyComfyQueue(await r.json(), { ownPromptIds: [promptId] });
-      return queue ? queue.items.some(item => item.promptId === promptId) : null;
+      if (!queue) return null;
+      return queue.items.some(item => item.promptId === promptId) ? true : missingFrom(queue, promptId) ? false : null;
     } catch { return null; }
   }
   // A timed-out job takes over its request's image reservation, so Local AI's text does not start on a GPU that Local
@@ -155,8 +161,10 @@ function createImages(ctx, timing = {}) {
     job.holdUntil = now() + job.holdMs;
     try {
       while (unresolvedJobs.get(job.promptId) === job && job.release) {
-        const listed = await promptListed(job.promptId);
-        if (unresolvedJobs.get(job.promptId) !== job || !job.release) return;
+        if (now() >= job.holdUntil) return releaseHold(job);
+        // A read never runs past the bound.
+        const listed = await promptListed(job.promptId, job.holdUntil - now());
+        if (unresolvedJobs.get(job.promptId) !== job || !job.release) return; // dropped meanwhile, which released it
         if (listed === false) return dropJob(job);
         if (now() >= job.holdUntil) return releaseHold(job);
         await sleep(Math.min(HOLD_POLL_MS, job.holdUntil - now()));
@@ -168,8 +176,8 @@ function createImages(ctx, timing = {}) {
     promptIds: () => [...waitingPrompts, ...unresolvedJobs.keys()],
     // A queue reading (gpu.js classifyComfyQueue) from an admission check: an unresolved job it no longer lists is over.
     observeQueue(queue) {
-      const listed = new Set((queue?.items || []).map(item => item.promptId).filter(Boolean));
-      for (const job of [...unresolvedJobs.values()]) if (!listed.has(job.promptId)) dropJob(job);
+      if (!Array.isArray(queue?.items)) return;
+      for (const job of [...unresolvedJobs.values()]) if (missingFrom(queue, job.promptId)) dropJob(job);
     },
     snapshot: () => ({
       active: imageJobsActive > 0,

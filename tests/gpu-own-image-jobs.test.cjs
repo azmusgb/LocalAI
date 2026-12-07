@@ -129,6 +129,57 @@ test('ComfyUI unreadable during the hold: no answer is not "finished"; the hold 
   }
 });
 
+test('a queue item that cannot be read is not proof the job is gone: the hold and the record stay', async t => {
+  for (const item of [{ prompt_id: 'p-1', number: 1 }, 'junk', null, [1, 2]]) {
+    const s = setup(t, { limitMs: LONG_MS });
+    await s.timeOut();
+    s.b.running = [item]; // ComfyUI still has something; its shape is not the one Local AI knows
+    await s.clock.advance(3 * POLL_MS);
+    assert.equal(s.tracker.isGpuReserved(), true, `held beside ${JSON.stringify(item)}`);
+    assert.deepEqual(s.jobs().map(j => [j.promptId, j.holdsReservation]), [['p-1', true]]);
+    assert.deepEqual((await s.gpu.summary()).image.unresolved.map(j => [j.promptId, j.inQueue]), [['p-1', null]]);
+
+    // The same after the bound: an admission check that sees only the unreadable item keeps the record.
+    await s.clock.advance(LONG_MS);
+    assert.equal(s.tracker.isGpuReserved(), false);
+    assert.equal((await s.generate()).body.code, 'GPU_BUSY');
+    assert.deepEqual(s.jobs().map(j => j.promptId), ['p-1']);
+    assert.deepEqual((await s.gpu.summary()).image.unresolved.map(j => j.promptId), ['p-1']);
+    onlyPromptsPosted(s.b);
+  }
+});
+
+test('a held job taken off the record releases its hold, and a hold cannot outlive its bound', async t => {
+  const s = setup(t, { limitMs: LONG_MS });
+  await s.timeOut();
+  assert.equal(s.tracker.isGpuReserved(), true);
+  s.h.images.ownImageJobs.observeQueue({ items: [] });
+  assert.deepEqual([s.tracker.isGpuReserved(), s.jobs().length], [false, 0]);
+  const asked = s.b.count('/queue');
+  await s.clock.advance(60000, 5000);
+  assert.equal(s.b.count('/queue'), asked, 'and its polling stops');
+  s.h.images.ownImageJobs.observeQueue(null); // no reading resolves nothing and does not throw
+
+  // A day-old held job is pushed out when the next one is recorded (reachable only if a hold outlived its bound).
+  const old = setup(t, { limitMs: LONG_MS });
+  await old.timeOut();
+  old.b.queue = netError('ECONNREFUSED');
+  old.clock.t += 24 * 60 * 60 * 1000 + 1;
+  await old.clock.advance(POLL_MS);
+  assert.deepEqual([old.tracker.isGpuReserved(), old.jobs().map(j => j.holdsReservation)], [false, [false]]);
+});
+
+test('reading GET /api/gpu does not tidy the record or end a hold', async t => {
+  const s = setup(t);
+  await s.timeOut();
+  await s.gpu.summary();
+  assert.deepEqual([s.tracker.isGpuReserved(), s.jobs().length], [true, 1]);
+  await s.clock.advance(LIMIT_MS); // hold over, ComfyUI still listing it
+  s.b.finish('p-1');
+  assert.deepEqual((await s.gpu.summary()).image.unresolved, []);
+  assert.equal(s.jobs().length, 1, 'the route reads; the next admission check tidies');
+});
+
 test('the hold is bounded: past the job\'s time limit again text is released; the job stays unresolved and images stay refused', async t => {
   const s = setup(t);
   const res = await s.timeOut(); // 18:00:03; ComfyUI never finishes p-1
