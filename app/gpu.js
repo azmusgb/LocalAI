@@ -25,6 +25,8 @@ const REASONS = {
   imageReserved: 'GPU is reserved by another image job. Retry after it finishes.',
   // The reservation is kept by a job Local AI stopped waiting for (a timeout) that ComfyUI's queue still lists.
   ownImageHeld: 'GPU is still held by Local AI\'s earlier image job: ComfyUI is still working on it after Local AI stopped waiting. Retry after it finishes.',
+  // A model list (object_info) that failed or timed out, so what was asked for can't be confirmed; never read as empty.
+  imageModelsUnread: (what, nodes) => `ComfyUI's model lists could not be read (${nodes.join(', ')}), so ${what} could not be confirmed. ComfyUI may be loading a model: retry in a moment.`,
   comfyMalformed: 'ComfyUI queue response is malformed.',
   comfyUnavailable: 'ComfyUI queue is unavailable.',
   comfyExternal: 'ComfyUI is busy with an external image job.',
