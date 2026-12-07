@@ -6,7 +6,7 @@ const {missionNote}=require('./public/agent-world-words');
 const {ANSWER_FORMAT,polishAnswer}=require('./mission-answer');
 const {createResearchTools,evidenceRecord,tool,objectArgs,stringArg}=require('./agent-tools');
 const {secretish,cloudSafePath}=require('./model-coordinator');
-const {loadedList}=require('./model-runtime');
+const {residentList}=require('./model-runtime');
 // Evidence known to be public: web results, and Local AI's own code (opening sources, files read, searches) minus files
 // whose names say they hold a secret. Anything else (a document from the knowledge store, an unknown kind) is not.
 const repoPath=p=>typeof p==='string'&&p.length>0&&!/^[a-z][a-z0-9+.-]*:/i.test(p)&&!p.startsWith('/')&&!p.split('/').includes('..')&&cloudSafePath(p);
@@ -52,18 +52,23 @@ module.exports=function createAgentOrchestrator(deps={}){
   if(!r.ok)throw new Error('Ollama inventory unavailable: HTTP '+r.status);
   const j=await r.json();
   if(!Array.isArray(j?.models))throw new Error('Ollama inventory unavailable: malformed model list');
-  let loaded=[];
+  // Runtime observations are optional, not proof of fit. When /api/ps cannot be read the list says so (runtime.state):
+  // every observedContext and observedGpuShare is then null because nobody could look, not because nothing is loaded.
+  let loaded=[],runtime={state:'ok',error:null};
   try{
    const ps=await fetchWithTimeout(ollamaUrl+'/api/ps',{method:'GET'},2000);
-   if(ps.ok){const payload=await ps.json();if(Array.isArray(payload?.models))loaded=loadedList(payload)}
-  }catch{/* Runtime observations are optional, not proof of fit. */}
-  return j.models.filter(x=>x&&typeof x.name==='string'&&x.name.trim()&&!x.remote_model&&!/[:-]cloud(?:$|[-:])/i.test(x.name))
+   if(!ps.ok)throw new Error('HTTP '+ps.status);
+   loaded=residentList(await ps.json());
+  }catch(e){runtime={state:'failed',error:String(e?.message||e).slice(0,200)}}
+  const items=j.models.filter(x=>x&&typeof x.name==='string'&&x.name.trim()&&!x.remote_model&&!/[:-]cloud(?:$|[-:])/i.test(x.name))
    .map(x=>{
     const runtime=loaded.find(y=>y.name===x.name&&(!x.digest||!y.digest||x.digest===y.digest));
     const observedContext=Number.isSafeInteger(runtime?.contextLength)&&runtime.contextLength>0?runtime.contextLength:null;
     const observedGpuShare=Number.isFinite(runtime?.sizeBytes)&&runtime.sizeBytes>0&&Number.isFinite(runtime?.sizeVramBytes)&&runtime.sizeVramBytes>=0&&runtime.sizeVramBytes<=runtime.sizeBytes?runtime.sizeVramBytes/runtime.sizeBytes:null;
     return {name:x.name,size:x.size,modified_at:x.modified_at,...(x.details&&typeof x.details==='object'?{details:x.details}:{}),observedContext,observedGpuShare};
    });
+  items.runtime=runtime;
+  return items;
  }
  function scoreModel(modelOrName,task){
   const m=typeof modelOrName==='string'?{name:modelOrName}:(modelOrName||{});

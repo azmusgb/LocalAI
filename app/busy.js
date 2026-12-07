@@ -51,11 +51,12 @@ function summarizeExternal({
 
   let ollama;
   if (ollamaError || !parsedResident) {
+    // Not read: which models are resident is unknown (null), never an empty list.
     ollama = {
       state: 'unavailable',
-      residentModels: [],
+      residentModels: null,
       internalActiveModels: [...internalActiveSet],
-      unknownOwnershipModels: [],
+      unknownOwnershipModels: null,
       verifiedActive: false,
       note: 'Ollama /api/ps unavailable'
     };
@@ -111,7 +112,7 @@ function summarizeExternal({
   if (internalActiveSet.size > 0 || internalImageActive === true) overallState = 'confirmed_internal_activity';
   else if (comfy.state === 'external_running' || (internalImageActive === null && comfy.verifiedActive)) overallState = 'confirmed_external_activity';
   else if (ollama.state === 'unavailable' && comfy.state === 'unavailable') overallState = 'telemetry_unavailable';
-  else if (ollama.residentModels.length > 0) overallState = 'resident_activity_unknown';
+  else if (ollama.residentModels?.length > 0) overallState = 'resident_activity_unknown';
   else if (ollama.state === 'unloaded' && comfy.state === 'idle') overallState = 'observed_idle';
   else overallState = 'telemetry_unavailable';
 
