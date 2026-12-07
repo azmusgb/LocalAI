@@ -23,7 +23,7 @@ test('Attention flags inventory and default-model problems without treating idle
   assert.match(ui, /Model list could not be verified/);
   assert.match(ui, /Configured default model is not installed/);
   assert.match(ui, /Active model residency is unavailable/);
-  assert.match(ui, /Ollama loads models on demand and may unload them after idle time/);
+  assert.match(ui, /Ollama loads a model when asked and may unload it after idle time/);
 
   const attentionStart = ui.indexOf('function attentionItems');
   const attentionEnd = ui.indexOf('function renderAttention', attentionStart);

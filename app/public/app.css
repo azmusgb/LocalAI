@@ -1164,6 +1164,16 @@ body.ux-v3 .ux-nav-shell{grid-template-columns:4.75rem}
 .model-pull.is-failed .model-pull-head span{color:var(--ui-bad)}
 @media(prefers-reduced-motion:reduce){.model-pull-bar i{transition:none}}
 .model-runtime-actions{display:flex;align-items:center;gap:var(--ui-s-2);flex-wrap:wrap;margin-top:10px;font-size:var(--ui-fs-2);color:var(--ui-muted)}
+/* Models › GPU now (gpu-panel.js): a kit section of rows on the page, no card. Long model names and error text wrap. */
+.gpu-panel{margin-block:var(--ui-s-5)}
+.gpu-panel__notices{display:grid;gap:var(--ui-s-2)}
+.gpu-panel__wait{flex:1}
+.gpu-panel .ui-row__detail,.gpu-panel .ui-sources>span{overflow-wrap:anywhere}
+/* app.css pads every <details>; the kit's disclosure draws its own box. */
+.gpu-panel .ui-disclosure,.img-error .ui-disclosure{margin-block-start:var(--ui-s-2);padding:0}
+.gpu-panel .ui-disclosure__summary,.img-error .ui-disclosure__summary{min-height:var(--ui-target)}
+.gpu-panel__mono{margin:0;font:400 var(--ui-fs-2)/1.4 var(--ui-mono);overflow-wrap:anywhere}
+.img-error .ui-disclosure{max-width:100%;text-align:start}
 
 .first-run-progress{margin-top:var(--ui-s-2);max-width:420px}.first-run-progress small{display:block;color:var(--ui-muted);font-size:var(--ui-fs-2);margin-top:var(--ui-s-1)}
 

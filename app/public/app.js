@@ -12,7 +12,8 @@ const ACTIVITY_ICON = {chat:'compose',conversation:'compose',research:'globe',im
 const phaseLabels = {idle:'Idle',routing:'Routing',sending:'Preparing',streaming:'Responding',searching:'Researching',generating:'Generating',done:'Complete',error:'Needs attention'};
 
 function esc(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const api=async(url,opt={})=>{const r=await fetch(url,opt);let j={};try{j=await r.json()}catch{}if(!r.ok)throw new Error(j?.error||`HTTP ${r.status}`);return j};
+// A refusal keeps what the server said about it (its status, and `code`, `runId` and `until` when sent), so a page can say why and what to do.
+const api=async(url,opt={})=>{const r=await fetch(url,opt);let j={};try{j=await r.json()}catch{}if(!r.ok){const e=new Error(j?.error||`HTTP ${r.status}`);e.status=r.status;for(const k of ['code','runId','until'])if(j?.[k]!=null)e[k]=j[k];throw e}return j};
 const post=(url,body)=>api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 // Platform phrases come from the kit (/ui/needs.js, loaded before this module) and are never typed here (appliance-ui
 // DESIGN.md, Words). The kit's nothing-waiting line has no key: renderList([]) draws it. A kit that didn't load gives
@@ -477,7 +478,9 @@ async function generateImage(bodyOverride){
     setPhase('done',j.preview?'Preview ready':'Image ready');await Promise.all([loadActivity(),loadLibrary(),loadWorkspace()]);renderImageRecent();loadCheckpoints(true);
     if(imageUi.hosted&&j.runId)window.LocalAIRouter?.go(`#run/${encodeURIComponent(j.runId)}`,{replace:true}); // in a run view, the new version replaces it: Close and Back still leave the images
     return j;
-  }catch(e){$('imageStage').innerHTML=`<div class="img-error"><b>That didn't work</b><span>${esc(e.message)}</span></div>`;setPhase('error','Image failed')}
+  }catch(e){$('imageStage').innerHTML=`<div class="img-error"><b>That didn't work</b><span>${esc(e.message)}</span></div>`;setPhase('error','Image failed');
+    // A refusal with a code (GPU_BUSY…): gpu-panel.js, loaded on first use, says why and what to do in the Models page's words.
+    if(e.code){const box=$('imageStage').firstElementChild;window.LocalAIModels?.gpu().then(g=>g?.showRefusal(box,e))}}
   finally{clearInterval(imageUi.timer);imageUi.busy=false;$('generateBtn').disabled=false;$('imageAgain').disabled=false;$('imageMakeFull').disabled=false}}
 // Home (and any page) starts an image here. pending.resolve(runId) fires when the response arrives (the run exists then);
 // a failure fails the pending view first, then throws so the caller keeps the text.
