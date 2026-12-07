@@ -371,6 +371,8 @@ child process and keep its output, rather than calling it inline:
 - no `.env`, `.key`, `.pem`, `.pfx` or `.p12` files in `app`;
 - the native tests `release`, `storage`, `storage-api` and `agent-orchestrator`, run with the appliance image's
   own Node (`docker run` of the `local-ai-appliance` image), or with local Node when `-LocalNode` is passed (CI);
+- `tests\Test-LocalAI-StackEnvExport.ps1`: the `stack.env` exporter against simulated Docker (an existing file is merged,
+  never rebuilt);
 - `tests\Test-LocalAI-DeployContracts.ps1`: the deploy and rollback scripts against simulated Docker and git.
 
 ## Rollback
