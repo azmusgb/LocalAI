@@ -119,14 +119,20 @@ await check('a read that fails after a good one keeps that reading, marked old w
   assert.ok(notice.includes(`Couldn't read the GPU status (HTTP 500). This is the last reading, from ${at}`), notice);
   assert.equal(await page.locator('#gpuLamp').innerText(), 'Out of date');
   assert.match(await page.locator('#gpuLamp').getAttribute('class'), /ui-chip--unknown/);
-  assert.equal(await page.locator('#gpuNow').innerText(), `At ${at}: qwen3:4b-instruct-32k is loaded but not answering`);
+  assert.equal(await page.locator('#gpuNow').innerText(), `At ${at}: qwen3:4b-instruct-32k was loaded but not answering`);
   assert.match(await page.locator('#gpuAdmission').innerText(), /An image would have been refused then/);
+  assert.deepEqual(await visible(page, '#gpuAdmission .ui-row__detail'), [], 'the failure notice already says to refresh');
+  assert.match(await page.locator('#gpuAdmission details').textContent(), /GPU_OWNERSHIP_UNCERTAIN/);
   // The rows are worded as of that time, and no source is still "ok".
   assert.equal(await page.locator('#gpuText .ui-row__title').innerText(), `Text models (Ollama) at ${at}`);
   assert.match(await page.locator('#gpuText').innerText(), /qwen3:4b-instruct-32k: was loaded, not answering\. Ollama planned to unload it at /);
   assert.match(await page.locator('#gpuImages').innerText(), /Nothing was running or waiting in ComfyUI/);
   assert.deepEqual(await visible(page, '#gpuSources .ui-chip'), [`last checked ${at}`, `last checked ${at}`]);
   assert.equal(await page.locator('#gpuSources .ui-chip--ok').count(), 0);
+  await show({ ...body, stale: true, age_ms: 9000 });
+  assert.deepEqual(await visible(page, '#gpuAdmission .ui-row__detail'), ['Press Refresh to check whether an image can start now.']);
+  await show(body);
+  assert.deepEqual(await visible(page, '#gpuAdmission .ui-row__detail'), ['Wait for the model to unload.']);
 });
 
 await check('stale: the reading says how old it is and loses its ok lamp', async () => {

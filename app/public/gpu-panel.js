@@ -93,7 +93,7 @@
   // The one sentence and lamp: the GPU's state and nothing the rows below say. tone: 'ok' (confirmed), 'live' (running
   // and fine), 'queued' (waiting, needs nothing), 'unknown' (can't tell), or null for a known state that is neither fine
   // nor wrong (a model that is only loaded): the kit has no "information" colour, so that one is plain words, no lamp.
-  function nowLine(gpu) {
+  function nowLine(gpu, old = false) {
     const cannotTell = () => ({ key: 'unread', tone: 'unknown', word: 'Unknown', text: 'Can\'t tell what is using the GPU', detail: '' });
     if (unread(gpu).length) return cannotTell();
     const noOllama = sourceKind(gpu, 'ollama') === 'absent', noComfy = sourceKind(gpu, 'comfy') === 'absent';
@@ -110,24 +110,24 @@
       case 'idle':
         // Idle is a claim about both sources: it needs the list and the queue (or their known absence), not only the word.
         if (!(Array.isArray(gpu.text?.resident) || noOllama) || !(q || noComfy)) return cannotTell();
-        return { key: 'idle', tone: 'ok', word: 'Idle', text: 'Nothing is using the GPU', detail: 'Another client can start at any moment.' };
+        return { key: 'idle', tone: 'ok', word: 'Idle', text: old ? 'Nothing was using the GPU' : 'Nothing is using the GPU', detail: 'Another client can start at any moment.' };
       case 'text_active':
-        return { key: 'text_active', tone: 'live', word: 'Answering', text: active.length ? `Local AI is answering with ${join(active)}` : 'Local AI is answering', detail: '' };
+        return { key: 'text_active', tone: 'live', word: 'Answering', text: `Local AI ${old ? 'was' : 'is'} answering${active.length ? ` with ${join(active)}` : ''}`, detail: '' };
       case 'text_resident': {
         const loaded = names(resident.map(m => m?.name));
         if (!loaded.length) return cannotTell();
         const many = loaded.length > 1;
-        return { key: 'text_resident', tone: null, word: '', text: `${join(loaded)} ${many ? 'are' : 'is'} loaded but not answering`, detail: `Another client may be using ${many ? 'them' : 'it'}; Local AI can't tell.` };
+        return { key: 'text_resident', tone: null, word: '', text: `${join(loaded)} ${old ? (many ? 'were' : 'was') : (many ? 'are' : 'is')} loaded but not answering`, detail: `Another client may be using ${many ? 'them' : 'it'}; Local AI can't tell.` };
       }
       case 'image_active':
-        return { key: 'image_active', tone: 'live', word: 'Drawing', text: 'Local AI is drawing an image', detail: '' };
+        return { key: 'image_active', tone: 'live', word: 'Drawing', text: old ? 'Local AI was drawing an image' : 'Local AI is drawing an image', detail: '' };
       case 'image_unresolved': {
         const running = jobs.some(j => j?.inQueue === 'running');
-        return { key: 'image_unresolved', tone: running ? 'live' : 'queued', word: running ? 'Running' : 'Waiting', text: 'ComfyUI is still working on an earlier Local AI image', detail: '' };
+        return { key: 'image_unresolved', tone: running ? 'live' : 'queued', word: running ? 'Running' : 'Waiting', text: old ? 'ComfyUI was still working on an earlier Local AI image' : 'ComfyUI is still working on an earlier Local AI image', detail: '' };
       }
       case 'external_image': {
         const running = count(q?.running?.other) > 0;
-        return { key: 'external_image', tone: running ? 'live' : 'queued', word: running ? 'Running' : 'Waiting', text: 'ComfyUI is working on another client\'s image job', detail: '' };
+        return { key: 'external_image', tone: running ? 'live' : 'queued', word: running ? 'Running' : 'Waiting', text: `ComfyUI ${old ? 'was' : 'is'} working on another client's image job`, detail: '' };
       }
       default:
         return cannotTell();
@@ -159,7 +159,7 @@
       notices.push({ tone: 'warn', text: `${join(down.map(k => SOURCE_NAMES[k]))} couldn't be read, so ${join(what)} ${was(down.length === 1 ? 'is' : 'are', down.length === 1 ? 'was' : 'were')} not known.` });
     }
 
-    const current = nowLine(gpu);
+    const current = nowLine(gpu, old);
     // An old reading never keeps a lamp that says "fine", and its note about now ("can start at any moment") is dropped.
     const nowRow = old ? { ...current, tone: 'unknown', word: 'Out of date', text: `At ${asOf}: ${current.text}`, detail: '' } : current;
 
@@ -228,7 +228,9 @@
       const why = explainRefusal(w, gpu, { retry: 'press Refresh' });
       admission = {
         title: was('An image would be refused now', 'An image would have been refused then'),
-        lines: why ? (why.key === current.key ? [why.action] : [why.text, why.action]) : [],
+        // An old refusal explains what happened, not what is blocking the GPU now.
+        lines: old ? (failure ? [] : ['Press Refresh to check whether an image can start now.'])
+          : why ? (why.key === current.key ? [why.action] : [why.text, why.action]) : [],
         details: why ? why.details : [w.reason, w.code ? `Code: ${w.code}` : null].filter(Boolean)
       };
     } else admission = { title: 'Can\'t tell whether an image could start', lines: ['Press Refresh to read it again.'], details: [] };

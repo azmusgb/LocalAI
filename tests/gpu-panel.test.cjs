@@ -251,7 +251,7 @@ test('an old reading is never drawn as current: stale, hidden for a while, or th
 
   const stale = say({ ...reading(), stale: true, age_ms: 7200 });
   assert.deepEqual([stale.now.tone, stale.now.word, stale.now.detail], ['unknown', 'Out of date', '']);
-  assert.equal(stale.now.text, `At ${at}: Nothing is using the GPU`);
+  assert.equal(stale.now.text, `At ${at}: Nothing was using the GPU`);
   assert.equal(stale.notices[0].tone, 'warn');
   assert.match(stale.notices[0].text, /about 7 s old/);
   assert.equal(stale.admission.title, 'An image could have started then');
@@ -277,6 +277,26 @@ test('an old reading is never drawn as current: stale, hidden for a while, or th
   assert.match(hidden.notices[0].text, /about 60 s old/);
 
   assert.equal(say(reading()).old, false);
+});
+
+test('stale GPU refusals retain the evidence, not advice to wait on unverified work', () => {
+  const refusal = { refuse: true, code: 'GPU_BUSY', reason: 'Text work is active', until: null };
+  const gpu = reading({
+    state: 'text_active', text: { active: ['gemma3:4b'], activeCount: 1, resident: [] }, wouldRefuseImage: refusal
+  });
+  const fresh = say(gpu);
+  assert.equal(fresh.now.text, 'Local AI is answering with gemma3:4b');
+  assert.deepEqual(fresh.admission.lines, ['Wait for the answer to finish.']);
+  const stale = say({ ...gpu, stale: true, age_ms: 7200 });
+  assert.equal(stale.now.text, `At ${clock(gpu.as_of, true)}: Local AI was answering with gemma3:4b`);
+  assert.deepEqual(stale.admission, {
+    title: 'An image would have been refused then',
+    lines: ['Press Refresh to check whether an image can start now.'],
+    details: ['Text work is active', 'Code: GPU_BUSY']
+  });
+  const failed = say(gpu, { failure: { message: 'HTTP 502' } });
+  assert.deepEqual(failed.admission.lines, [], 'the failure notice already recommends Refresh');
+  assert.deepEqual(failed.admission.details, stale.admission.details);
 });
 
 test('a refusal reads the same wherever it is shown, and only GPU refusals are explained', () => {
