@@ -78,6 +78,7 @@ await check('idle: a confirmed reading with an ok lamp, and an image can start',
   assert.equal(await page.locator('#gpuNow').innerText(), 'Nothing is using the GPU');
   assert.equal(await page.locator('#gpuLamp').innerText(), 'Idle');
   assert.match(await page.locator('#gpuLamp').getAttribute('class'), /ui-chip--ok/);
+  assert.equal(await page.locator('#gpuNowDetail').innerText(), 'Another client can start at any moment.', 'the headline does not repeat the rows');
   assert.match(await page.locator('#gpuText').innerText(), /No model loaded/);
   assert.match(await page.locator('#gpuImages').innerText(), /Nothing is running or waiting in ComfyUI/);
   assert.match(await page.locator('#gpuAdmission').innerText(), /An image can start now/);
@@ -97,7 +98,12 @@ await check('resident: loaded, not answering, with the unload time and the way o
   assert.ok(t.includes(`qwen3:4b-instruct-32k: loaded, not answering. Ollama plans to unload it at ${at}`), t);
   assert.doesNotMatch(t, /answering now|is answering|No model loaded|Nothing is using/);
   assert.match(t, /An image would be refused now/);
-  assert.ok(t.includes(`Wait for the model to unload (keep-alive 2m). Ollama plans to unload it at ${at}; another request before then moves that time.`), t);
+  assert.equal(await page.locator('#gpuNowDetail').innerText(), 'Another client may be using it; Local AI can\'t tell.');
+  // Each fact once: the time in the Text row, the keep-alive in the note, and the admission row only the next step.
+  assert.deepEqual(await visible(page, '#gpuAdmission .ui-row__detail'), ['Wait for the model to unload.']);
+  assert.equal(t.split(`at ${at}`).length - 1, 1, t);
+  assert.equal(t.split('2m').length - 1, 1, t);
+  assert.doesNotMatch(at, /^0\d/, 'the hour is not zero-padded');
   assert.doesNotMatch(t, /free in|\d+ ?(min|s) left/i);
   // The raw code and the server's own reason are one click away, not in the row.
   assert.equal(await page.locator('#gpuAdmission details').evaluate(d => d.open), false);
@@ -115,6 +121,12 @@ await check('a read that fails after a good one keeps that reading, marked old w
   assert.match(await page.locator('#gpuLamp').getAttribute('class'), /ui-chip--unknown/);
   assert.equal(await page.locator('#gpuNow').innerText(), `At ${at}: qwen3:4b-instruct-32k is loaded but not answering`);
   assert.match(await page.locator('#gpuAdmission').innerText(), /An image would have been refused then/);
+  // The rows are worded as of that time, and no source is still "ok".
+  assert.equal(await page.locator('#gpuText .ui-row__title').innerText(), `Text models (Ollama) at ${at}`);
+  assert.match(await page.locator('#gpuText').innerText(), /qwen3:4b-instruct-32k: was loaded, not answering\. Ollama planned to unload it at /);
+  assert.match(await page.locator('#gpuImages').innerText(), /Nothing was running or waiting in ComfyUI/);
+  assert.deepEqual(await visible(page, '#gpuSources .ui-chip'), [`last checked ${at}`, `last checked ${at}`]);
+  assert.equal(await page.locator('#gpuSources .ui-chip--ok').count(), 0);
 });
 
 await check('stale: the reading says how old it is and loses its ok lamp', async () => {
@@ -129,8 +141,10 @@ await check('a failed source: can\'t tell, never idle and never "No model loaded
   await show(sourceFailed());
   const t = await text();
   assert.equal(await page.locator('#gpuNow').innerText(), 'Can\'t tell what is using the GPU');
-  assert.equal(await page.locator('#gpuLamp').innerText(), 'Can\'t tell');
+  assert.equal(await page.locator('#gpuLamp').innerText(), 'Unknown');
   assert.match(await page.locator('#gpuLamp').getAttribute('class'), /ui-chip--unknown/);
+  assert.equal(await page.locator('#gpuNowDetail').isHidden(), true);
+  assert.deepEqual(await visible(page, '#gpuAdmission .ui-row__detail'), ['Check that Ollama is running, then press Refresh.']);
   assert.doesNotMatch(t, /No model loaded/);
   assert.doesNotMatch(t, /idle/i);
   assert.match(await page.locator('#gpuNotice .ui-notice--warn').innerText(), /Ollama couldn't be read, so what Ollama has loaded is not known/);
@@ -169,13 +183,15 @@ await check('unresolved: an earlier Local AI image, matched by client id only, w
   await show(reading({ state: 'image_unresolved', image: { reserved: false, active: false, waiters: 0, comfy: queue([1, 0]), unresolved: [{ promptId: 'c0ffee-0001', runId: null, since: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }] },
     wouldRefuseImage: { refuse: true, code: 'GPU_BUSY', reason: 'ComfyUI is still working on Local AI\'s earlier image job.', until: null } }));
   assert.equal(await page.locator('#gpuNow').innerText(), 'ComfyUI is still working on an earlier Local AI image');
-  assert.match(await page.locator('#gpuNowDetail').innerText(), /Matched by client id only/);
+  assert.equal(await page.locator('#gpuNowDetail').isHidden(), true);
+  assert.deepEqual(await visible(page, '#gpuAdmission .ui-row__detail'), ['Wait for that image to finish.']);
   assert.match(await page.locator('#gpuImages').innerText(), /1 earlier Local AI image is still in ComfyUI \(matched by client id only\)/);
   assert.doesNotMatch(await page.locator('#gpuImages').innerText(), /c0ffee-0001/, 'the prompt id is in Details, not in the row');
   await page.locator('#gpuImages summary').click();
   const id = page.locator('#gpuImages details .gpu-panel__mono');
-  assert.match(await id.innerText(), /Prompt c0ffee-0001 · running in ComfyUI/);
-  assert.match(await id.evaluate(e => getComputedStyle(e).fontFamily), /mono/i);
+  assert.match(await id.first().innerText(), /Prompt c0ffee-0001 · running in ComfyUI/);
+  assert.match(await id.first().evaluate(e => getComputedStyle(e).fontFamily), /mono/i);
+  assert.match(await id.last().innerText(), /Matched by client id only: Local AI has no record of starting it/);
 });
 
 await check('another client\'s image job is said to be theirs', async () => {
@@ -189,6 +205,49 @@ await check('exclusive mode and ComfyUI\'s VRAM figure are in the settings line'
   await show(reading({ policy: { exclusive: true, keepAlive: '30m' }, vram: { device: 'cuda:0 GTX 1660 SUPER', totalBytes: 6 * 2 ** 30, freeBytes: 3.1 * 2 ** 30 } }));
   assert.equal(await page.locator('#gpuPolicy').innerText(), 'Keep-alive 30m · Exclusive GPU · 3.1 of 6.0 GB free (ComfyUI\'s figure)');
   assert.doesNotMatch(await text(), /Shared GPU/);
+});
+
+await check('Ollama not running: it has no model loaded, nothing "couldn\'t be read", and the headline comes from the rest', async () => {
+  await show(reading({ state: 'unknown', sources: { ollama: src('unknown', 'Ollama is not running at its address (connection refused)'), comfy: src(), vram: src() }, text: { active: [], activeCount: 0, resident: null } }));
+  const t = await text();
+  assert.equal(await page.locator('#gpuNow').innerText(), 'Nothing is using the GPU');
+  assert.equal(await page.locator('#gpuLamp').innerText(), 'Idle');
+  assert.match(await page.locator('#gpuText').innerText(), /Ollama isn't running, so it has no model loaded/);
+  assert.equal(await page.locator('#gpuText details').count(), 0);
+  assert.equal(await page.locator('#gpuNotice').isHidden(), true);
+  assert.match(await page.locator('#gpuAdmission').innerText(), /An image can start now/);
+  assert.match(await page.locator('#gpuSources').innerText(), /Ollama: not running checked [^\n(]+\s+ComfyUI: ok checked /);
+  assert.doesNotMatch(t, /couldn't be read|Can't tell|connection refused|\(\(|\)\)/i);
+  // No ComfyUI address is a setting, said as one.
+  await show(reading({ state: 'unknown', sources: { ollama: src(), comfy: src('unknown', 'No ComfyUI address is set'), vram: src('unknown', 'No ComfyUI address is set') }, image: { reserved: false, active: false, waiters: 0, unresolved: [], comfy: null } }));
+  assert.match(await page.locator('#gpuImages').innerText(), /ComfyUI isn't set up: no address is set for it/);
+  assert.match(await page.locator('#gpuSources').innerText(), /ComfyUI: not set up/);
+  assert.equal(await page.locator('#gpuNotice').isHidden(), true);
+});
+
+await check('two loaded models are "them", and one kept loaded for good has no unload time', async () => {
+  const kept = model({ name: 'gemma3:4b', expiresAt: '2318-01-01T00:00:00.000Z' });
+  await show(reading({ state: 'text_resident', text: { active: [], activeCount: 0, resident: [model({ expiresAt: iso(-60000) }), kept] }, wouldRefuseImage: { refuse: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: RESIDENT_REASON, until: kept.expiresAt } }));
+  assert.equal(await page.locator('#gpuNow').innerText(), 'qwen3:4b-instruct-32k and gemma3:4b are loaded but not answering');
+  assert.equal(await page.locator('#gpuNowDetail').innerText(), 'Another client may be using them; Local AI can\'t tell.');
+  // A time already past is not a plan; a date years off is "set to keep it loaded".
+  assert.deepEqual(await visible(page, '#gpuText .ui-row__detail'), ['qwen3:4b-instruct-32k: loaded, not answering', 'gemma3:4b: loaded, not answering. Ollama is set to keep it loaded']);
+  assert.deepEqual(await visible(page, '#gpuAdmission .ui-row__detail'), ['Wait for the models to unload.']);
+  assert.doesNotMatch(await text(), /2318|plans to unload/);
+});
+
+await check('when a focused Details goes away with its reason, focus moves to its row, not to the top of the page', async () => {
+  await show(sourceFailed());
+  await page.locator('#gpuText summary').focus();
+  await show(reading());
+  assert.equal(await page.locator('#gpuText details').count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'gpuText');
+});
+
+await check('the lamp sits beside its sentence at any width', async () => {
+  await show(reading());
+  const gap = await page.evaluate(() => document.getElementById('gpuLamp').getBoundingClientRect().left - document.getElementById('gpuNow').getBoundingClientRect().right);
+  assert.ok(gap >= 0 && gap < 40, `lamp is ${gap}px from the sentence`);
 });
 
 await check('the Now sentence is not redrawn (so not re-announced) when it has not changed', async () => {
@@ -234,7 +293,7 @@ await check('loading is rows taking shape, and a first read that fails says so: 
     await p.waitForSelector('#gpuNotice .ui-notice--bad');
     assert.match(await p.locator('#gpuNotice').innerText(), /Couldn't read the GPU status \(HTTP 500\)\. Press Refresh to try again\./);
     assert.equal(await p.locator('#gpuNow').innerText(), 'Can\'t tell what is using the GPU');
-    assert.equal(await p.locator('#gpuLamp').innerText(), 'Can\'t tell');
+    assert.equal(await p.locator('#gpuLamp').innerText(), 'Unknown');
     assert.equal(await p.locator('#gpuWait').isHidden(), true);
     assert.doesNotMatch(await p.locator('#gpuPanel').innerText(), /idle|No model loaded|can start|Nothing/i);
     // The network dropping, and an answer that is not a reading, are failures too.
@@ -322,13 +381,15 @@ await check('polling stops when the Models page is left, and a failed read is no
   } finally { await m.context.close(); }
 });
 
-await check('the loaded list unread: "Loaded now" says Unknown, and a model\'s card does not say it is not loaded', async () => {
-  const MODELS = { available: true, runtimeAvailable: false, runtimeError: 'Ollama /api/ps unavailable.', default: 'qwen3:4b', defaultInstalled: true, defaultLoaded: null, installedCount: 1, loadedCount: null, loaded: null,
-    installed: [{ name: 'qwen3:4b', loaded: null, sizeBytes: 2.5e9, details: { family: 'qwen3', parameterSize: '4.0B' }, runtime: null }], protectedModels: ['qwen3:4b'] };
+await check('the model cards take Loaded, memory and "unknown" from the same reading as the section, and re-badge in place', async () => {
+  // /api/models says nothing is loaded; the section's reading is what the cards follow.
+  const MODELS = { available: true, runtimeAvailable: true, default: 'qwen3:4b-instruct-32k', defaultInstalled: true, defaultLoaded: false, installedCount: 2, loadedCount: 0, loaded: [],
+    installed: [{ name: 'qwen3:4b-instruct-32k', loaded: false, sizeBytes: 2.5e9, details: { family: 'qwen3', parameterSize: '4.0B' }, runtime: null }, { name: 'gemma3:4b', loaded: false, sizeBytes: 3.3e9, details: { family: 'gemma3' }, runtime: null }], protectedModels: ['qwen3:4b-instruct-32k'] };
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
   const p = await context.newPage();
+  let answer = sourceFailed();
   try {
-    await p.route(u => u.pathname === '/api/gpu', r => r.fulfill({ json: sourceFailed() }));
+    await p.route(u => u.pathname === '/api/gpu', r => r.fulfill({ json: answer }));
     await p.route(u => u.pathname === '/api/models', r => r.fulfill({ json: MODELS }));
     await p.route(u => u.pathname === '/api/capabilities', async r => {
       const res = await r.fetch().catch(() => null); if (!res) return r.abort().catch(() => {});
@@ -337,13 +398,33 @@ await check('the loaded list unread: "Loaded now" says Unknown, and a model\'s c
     await p.goto(base + '/#models', { waitUntil: 'networkidle' });
     await p.click('#modelRuntimeRefresh');
     await p.waitForSelector('#modelRuntimeList .model-runtime-card');
-    const tiles = await p.locator('#modelRuntimeSummary .model-runtime-metric').evaluateAll(es => Object.fromEntries(es.map(e => [e.querySelector('span').textContent.trim(), e.querySelector('strong').textContent.trim()])));
-    assert.equal(tiles['Installed'], '1');
-    assert.equal(tiles['Loaded now'], 'Unknown');
-    const card = p.locator('#modelRuntimeList .model-runtime-card').first();
-    assert.equal(await card.locator('.statuschip').innerText(), 'Installed, loaded state unknown');
-    assert.doesNotMatch(await card.innerText(), /Not loaded/);
-    assert.match(await p.locator('#modelRuntimeNote').innerText(), /which ones are loaded is not/);
+    await p.waitForFunction(() => document.getElementById('gpuLamp')?.textContent === 'Unknown');
+    // The summary no longer has tiles for what the section owns.
+    assert.deepEqual(await p.locator('#modelRuntimeSummary .model-runtime-metric span').allInnerTexts(), ['Configured default', 'Installed']);
+    const cards = () => p.locator('#modelRuntimeList .model-runtime-card').evaluateAll(es => es.map(e => [e.dataset.model, e.querySelector('[data-gpu-cell="badge"]').textContent, e.querySelector('[data-gpu-cell="vram"]').textContent, e.querySelector('[data-gpu-cell="context"]').textContent, e.classList.contains('is-loaded')]));
+    // Ollama unread: unknown, never "Installed" alone or "Not loaded".
+    assert.deepEqual(await cards(), [['qwen3:4b-instruct-32k', 'Installed, loaded state unknown', 'Unknown', 'Unknown', false], ['gemma3:4b', 'Installed, loaded state unknown', 'Unknown', 'Unknown', false]]);
+    assert.doesNotMatch(await p.locator('#modelRuntimeNote').innerText(), /which ones are loaded is not/, 'the section says that once');
+    // A reading with one model loaded: its card says Loaded with the reading's own figures; the other is not loaded.
+    await p.focus('#modelRuntimeList [data-model-remove="gemma3:4b"]');
+    await p.evaluate(() => { window.__removeButton = document.activeElement; });
+    answer = resident();
+    await p.evaluate(() => window.LocalAIGpu.refresh());
+    assert.deepEqual(await cards(), [['qwen3:4b-instruct-32k', 'Loaded', '3.6 GB', (32768).toLocaleString('en-US'), true], ['gemma3:4b', 'Installed', 'Not loaded', '—', false]]);
+    assert.equal(await p.evaluate(() => document.activeElement === window.__removeButton && window.__removeButton.isConnected), true, 're-badging does not rebuild the card\'s buttons');
+    // The page agrees with itself: the section and the card name the same model as loaded.
+    assert.match(await p.locator('#gpuText').innerText(), /qwen3:4b-instruct-32k: loaded, not answering/);
+    // The next read fails: the reading is old, and the cards go back to unknown.
+    answer = null;
+    await p.unroute(u => u.pathname === '/api/gpu');
+    await p.route(u => u.pathname === '/api/gpu', r => r.fulfill({ status: 500, json: { error: 'x' } }));
+    await p.evaluate(() => window.LocalAIGpu.refresh());
+    assert.deepEqual((await cards()).map(c => c[1]), ['Installed, loaded state unknown', 'Installed, loaded state unknown']);
+    // Ollama not running: nothing can be loaded, and the cards may say so.
+    await p.unroute(u => u.pathname === '/api/gpu');
+    await p.route(u => u.pathname === '/api/gpu', r => r.fulfill({ json: reading({ state: 'unknown', sources: { ollama: src('unknown', 'Ollama is not running at its address (connection refused)'), comfy: src(), vram: src() }, text: { active: [], activeCount: 0, resident: null } }) }));
+    await p.evaluate(() => window.LocalAIGpu.refresh());
+    assert.deepEqual((await cards()).map(c => [c[1], c[2]]), [['Installed', 'Not loaded'], ['Installed', 'Not loaded']]);
   } finally { await context.close(); }
 });
 
@@ -388,6 +469,29 @@ await check('an image refused for the GPU says why, links to GPU now, keeps the 
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+for (const width of [320, 390]) {
+  await check(`${width} px: "See what's using the GPU" lands with the section's heading clear of the header`, async () => {
+    const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width, height: 700 } });
+    await context.addInitScript(() => localStorage.setItem('localai.firstRun.done', '1'));
+    const p = await context.newPage();
+    try {
+      await p.route(u => u.pathname === '/api/gpu', r => r.fulfill({ json: resident() }));
+      await p.goto(base + '/#models', { waitUntil: 'networkidle' });
+      await p.waitForFunction(() => /loaded but not answering/.test(document.getElementById('gpuNow')?.textContent || ''));
+      await p.evaluate(() => window.showView('create'));
+      // The link the Images page draws for a refusal, and gpu-panel.js's own handler for it.
+      await p.evaluate(() => { const a = document.createElement('a'); a.href = '#models'; a.dataset.gpuOpen = ''; a.id = 'testGpuOpen'; a.textContent = 'See what\'s using the GPU'; document.querySelector('#create').prepend(a); });
+      await p.click('#testGpuOpen');
+      await p.waitForSelector('#models.active #gpuHeading');
+      await p.waitForFunction(() => { const r = document.getElementById('gpuHeading').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
+      await p.waitForTimeout(300);
+      const seen = await p.evaluate(() => { const h = document.getElementById('gpuHeading'), r = h.getBoundingClientRect(); const at = document.elementFromPoint(r.left + 4, r.top + r.height / 2); return { top: Math.round(r.top), hit: at === h || h.contains(at), scrolled: scrollY > 0 }; });
+      assert.equal(seen.hit, true, `the heading is covered (top ${seen.top})`);
+      assert.equal(seen.scrolled, true, 'the page scrolled to the section');
+    } finally { await context.close(); }
+  });
+}
 
 await check('the section\'s script not loading is said in the section, and opening the page again retries', async () => {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });

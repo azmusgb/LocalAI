@@ -711,7 +711,7 @@ details.disclosure{margin-top:var(--ui-s-3);border-top:1px solid var(--ui-line);
       .truth-disabled{opacity:.48!important;cursor:not-allowed!important;transform:none!important}
       .truth-disabled:hover{transform:none!important}
 
-      .model-runtime-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+      .model-runtime-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
       .model-runtime-metric{border:1px solid var(--ui-line);border-radius:var(--ui-r-3);background:var(--ui-surface-2);padding:14px;min-width:0}
       .model-runtime-metric strong{display:block;font-size:var(--ui-fs-5);line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       .model-runtime-metric span{display:block;color:var(--ui-muted);font-size:var(--ui-fs-2);margin-top:5px}
@@ -1164,12 +1164,11 @@ body.ux-v3 .ux-nav-shell{grid-template-columns:4.75rem}
 .model-pull.is-failed .model-pull-head span{color:var(--ui-bad)}
 @media(prefers-reduced-motion:reduce){.model-pull-bar i{transition:none}}
 .model-runtime-actions{display:flex;align-items:center;gap:var(--ui-s-2);flex-wrap:wrap;margin-top:10px;font-size:var(--ui-fs-2);color:var(--ui-muted)}
-/* Models › GPU now (gpu-panel.js): a kit section of rows on the page, no card. Long model names and error text wrap. */
-.gpu-panel{margin-block:var(--ui-s-5)}
+/* Models › GPU now (gpu-panel.js): kit rows, no card; long names wrap; a link to it lands clear of the header. */
+.gpu-panel{margin-block:var(--ui-s-5);scroll-margin-top:calc(var(--ui-header-total) + var(--ui-s-3))}
 .gpu-panel__notices{display:grid;gap:var(--ui-s-2)}
 .gpu-panel__wait{flex:1}
 .gpu-panel .ui-row__detail,.gpu-panel .ui-sources>span{overflow-wrap:anywhere}
-/* app.css pads every <details>; the kit's disclosure draws its own box. */
 .gpu-panel .ui-disclosure,.img-error .ui-disclosure{margin-block-start:var(--ui-s-2);padding:0}
 .gpu-panel .ui-disclosure__summary,.img-error .ui-disclosure__summary{min-height:var(--ui-target)}
 .gpu-panel__mono{margin:0;font:400 var(--ui-fs-2)/1.4 var(--ui-mono);overflow-wrap:anywhere}
