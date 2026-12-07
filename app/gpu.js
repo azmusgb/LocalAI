@@ -23,11 +23,13 @@ const STALE_MS = 5000; // an observation older than this is served as stale, not
 const REASONS = {
   activeInference: models => `GPU is busy with active local inference (${models.join(', ')}). Wait for it to finish or cancel it before generating images.`,
   imageReserved: 'GPU is reserved by another image job. Retry after it finishes.',
-  ownImageHeld: 'GPU is still held by Local AI\'s earlier image job: ComfyUI is still working on it after Local AI stopped waiting. Retry after it finishes.',
   comfyMalformed: 'ComfyUI queue response is malformed.',
   comfyUnavailable: 'ComfyUI queue is unavailable.',
   comfyExternal: 'ComfyUI is busy with an external image job.',
-  comfyOwn: 'ComfyUI is still working on Local AI\'s earlier image job (Local AI stopped waiting for it, or restarted since). Retry after it finishes.',
+  // A prompt id this process recorded: Local AI's own job, for certain.
+  comfyOwn: 'ComfyUI is still working on Local AI\'s earlier image job (Local AI stopped waiting for it). Retry after it finishes.',
+  // Only the client id matches. That is correlation, not proof: another instance or client can submit under the same id.
+  comfyOwnClientId: 'ComfyUI is working on an image job submitted under Local AI\'s client id that this process is not tracking (after a restart or a timed-out request, or another instance). Retry after it finishes.',
   ollamaHttp: status => `Could not verify resident Ollama models before image generation (HTTP ${status}).`,
   ollamaResident: names => `Ollama has resident model(s) (${names.join(', ')}) whose external ownership is uncertain; deferring unload to avoid interrupting external inference.`,
   ollamaUnconfirmed: detail => `Could not confirm Ollama GPU ownership (${detail}); deferring unload.`
@@ -39,14 +41,16 @@ const failureDetail = e => String(e?.message || errorCodes(e)[0] || 'error');
 const errorText = e => { const detail = failureDetail(e).slice(0, 200), code = errorCodes(e)[0]; return code && !detail.includes(code) ? `${detail} (${code})` : detail; };
 
 // The one failed Ollama read that lets an image start: nothing is listening at Ollama's address, so no model of its can
-// be resident. True only when every address tried refused the connection, or the address is a port fetch never sends to
-// ("bad port": a setting, such as the tests' port 9, not an observation). A name that resolves to two addresses where one
-// refuses and the other times out is NOT this: the slow one may be Ollama under load. HTTP errors, timeouts, DNS failures
-// and replies that make no sense are never this either; they refuse the image.
+// be resident. True only when an address refused the connection and no address tried failed any other way, apart from
+// having no route at all (ENETUNREACH), or when the address is a port fetch never sends to ("bad port": a setting, such
+// as the tests' port 9, not an observation). The no-route case is the appliance itself: host.docker.internal resolves
+// to an IPv4 address that reaches the host and an IPv6 one with no route, so a stopped Ollama answers ECONNREFUSED plus
+// ENETUNREACH. One address refusing while another times out is NOT this: the slow one may be Ollama under load. HTTP
+// errors, timeouts, DNS failures, unreachable hosts and replies that make no sense are never this; they refuse the image.
 function ollamaNotRunning(e) {
   if (/\bbad port\b/i.test(String(e?.cause?.message || ''))) return true;
   const codes = errorCodes(e);
-  return codes.length > 0 && codes.every(c => c === 'ECONNREFUSED');
+  return codes.includes('ECONNREFUSED') && codes.every(c => c === 'ECONNREFUSED' || c === 'ENETUNREACH');
 }
 
 // One item of ComfyUI's /queue is [number, prompt_id, prompt, extra_data, outputs_to_execute]. It is Local AI's own by a
@@ -75,6 +79,13 @@ function classifyComfyQueue(queue, { ownPromptIds = [], clientId = COMFY_CLIENT_
   return { items, running: count('running'), pending: count('pending') };
 }
 
+// Why a ComfyUI queue with work in it refuses an image: someone else's job, or Local AI's own (by a recorded prompt id,
+// or only by its client id).
+function comfyBusyReason(queue) {
+  if (queue.running.other + queue.pending.other > 0) return REASONS.comfyExternal;
+  return queue.items.some(i => i.by === 'prompt_id') ? REASONS.comfyOwn : REASONS.comfyOwnClientId;
+}
+
 // Image admission's look outside Local AI: is ComfyUI working, and does Ollama hold a model nobody can prove idle?
 // Answers { busy, code, reason } or { busy: false }; { busy: false, ollamaUnavailable: true } when Ollama is not running
 // (the caller then sends it nothing). ownImageJobs() is images.js's record of Local AI's own prompts.
@@ -87,10 +98,10 @@ function createExternalGpuCheck({ comfyUrl, ollamaUrl, fetchWithTimeout, exclusi
           const own = ownImageJobs();
           const q = classifyComfyQueue(await qRes.json(), { ownPromptIds: own?.promptIds?.() || [] });
           if (!q) return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: REASONS.comfyMalformed };
-          // A job Local AI stopped waiting for is over once the queue no longer lists it.
-          own?.observeQueue?.(q);
-          if (q.running.other + q.pending.other > 0) return { busy: true, code: 'GPU_BUSY', reason: REASONS.comfyExternal };
-          if (q.running.localAI + q.pending.localAI > 0) return { busy: true, code: 'GPU_BUSY', reason: REASONS.comfyOwn };
+          // A job Local AI stopped waiting for is over once the queue no longer lists it (bookkeeping; it decides nothing).
+          try { own?.observeQueue?.(q); } catch { /* the decision below does not depend on it */ }
+          // The decision is the one it has always been: anything in ComfyUI's queue refuses. Only the reason names whose it is.
+          if (q.items.length > 0) return { busy: true, code: 'GPU_BUSY', reason: comfyBusyReason(q) };
         } else return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: REASONS.comfyUnavailable };
       } catch { return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: REASONS.comfyUnavailable }; }
     }
@@ -117,15 +128,13 @@ function createExternalGpuCheck({ comfyUrl, ollamaUrl, fetchWithTimeout, exclusi
 //   ollama  { state: 'ok', resident: [{ name, expiresAt }] } | { state: 'failed', detail, httpStatus } | { state: 'unknown' } (not running)
 // `until` is given only when resident models are the sole reason and every one reports when it expires: the latest of
 // those times. It is Ollama's own figure for the models, not a promise that the GPU is free then.
-function imageAdmission({ exclusive = false, activeModels = [], activeCount = activeModels.length, reserved = false, heldByOwnJob = false, imageActive = false, comfy, ollama } = {}) {
+function imageAdmission({ exclusive = false, activeModels = [], activeCount = activeModels.length, reserved = false, imageActive = false, comfy, ollama } = {}) {
   const refuse = (code, reason, until = null) => ({ refuse: true, code, reason, until });
-  if (reserved) return refuse('GPU_BUSY', heldByOwnJob ? REASONS.ownImageHeld : REASONS.imageReserved);
+  if (reserved) return refuse('GPU_BUSY', REASONS.imageReserved);
   if (activeCount > 0) return refuse('GPU_BUSY', REASONS.activeInference(activeModels));
   if (!imageActive && comfy?.state !== 'unknown') {
     if (comfy?.state !== 'ok' || !comfy.queue) return refuse('GPU_OWNERSHIP_UNCERTAIN', comfy?.malformed ? REASONS.comfyMalformed : REASONS.comfyUnavailable);
-    const { running, pending } = comfy.queue;
-    if (running.other + pending.other > 0) return refuse('GPU_BUSY', REASONS.comfyExternal);
-    if (running.localAI + pending.localAI > 0) return refuse('GPU_BUSY', REASONS.comfyOwn);
+    if (comfy.queue.items.length > 0) return refuse('GPU_BUSY', comfyBusyReason(comfy.queue));
   }
   if (ollama?.state === 'unknown') return { refuse: false, code: null, reason: null, until: null };
   if (ollama?.state !== 'ok' || !Array.isArray(ollama.resident)) {
@@ -141,10 +150,11 @@ function imageAdmission({ exclusive = false, activeModels = [], activeCount = ac
 
 // The one-word state (the design's States table, plus image_unresolved). `unknown` whenever Ollama or ComfyUI could not
 // be read: what Local AI knows of its own work is still in the answer's own fields.
-function gpuState({ sourcesOk, imageActive, unresolved, activeCount, comfyOther, resident }) {
+function gpuState({ sourcesOk, imageActive, reserved = false, unresolved, activeCount, comfyOther, resident }) {
   if (!sourcesOk) return 'unknown';
-  if (unresolved > 0) return 'image_unresolved'; // also while such a job still holds the reservation
-  if (imageActive) return 'image_active';
+  // The reservation alone counts: an image request holds it while admission is still looking, before its job starts.
+  if (imageActive || reserved) return 'image_active';
+  if (unresolved > 0) return 'image_unresolved';
   if (activeCount > 0) return 'text_active';
   if (comfyOther > 0) return 'external_image';
   if (resident > 0) return 'text_resident';
@@ -211,16 +221,18 @@ function createGpuStatus({ ollamaUrl, comfyUrl, fetchWithTimeout, tracker, exclu
     const source = s => ({ state: s.state, checked_at: s.checked_at, error: s.error });
 
     // Jobs Local AI stopped waiting for. With the queue read, one it no longer lists is over; without it, each stays
-    // unresolved (no answer is not "finished"). A prompt under Local AI's client id that nobody here is waiting for
-    // (the tracker is empty after a restart, which proves nothing) is Local AI's unresolved job too.
+    // unresolved (no answer is not "finished"). `ownership` says how sure this is: 'tracked' is a prompt id this process
+    // recorded; 'client_id_only' is a prompt under Local AI's client id that nobody here is tracking (after a restart
+    // the tracker is empty, which proves nothing), and the id is correlation, not proof: another instance or client
+    // can use it.
     const listed = new Map((comfy.queue?.items || []).filter(i => i.promptId).map(i => [i.promptId, i]));
     const recorded = own.unresolved
       .filter(j => !comfy.queue || listed.has(j.promptId))
-      .map(j => ({ promptId: j.promptId, runId: j.runId, since: j.since, holdsReservation: j.holdsReservation, holdUntil: j.holdUntil, inQueue: listed.get(j.promptId)?.phase || null, recognisedBy: 'prompt_id' }));
+      .map(j => ({ promptId: j.promptId, runId: j.runId, since: j.since, inQueue: listed.get(j.promptId)?.phase || null, recognisedBy: 'prompt_id', ownership: 'tracked' }));
     const known = new Set([...own.waiting, ...own.unresolved.map(j => j.promptId)]);
     const orphans = own.active ? [] : (comfy.queue?.items || [])
       .filter(i => i.own && !(i.promptId && known.has(i.promptId)))
-      .map(i => ({ promptId: i.promptId, runId: null, since: null, holdsReservation: false, holdUntil: null, inQueue: i.phase, recognisedBy: i.by }));
+      .map(i => ({ promptId: i.promptId, runId: null, since: null, inQueue: i.phase, recognisedBy: 'client_id', ownership: 'client_id_only' }));
     const unresolved = [...recorded, ...orphans];
 
     let missions = null;
@@ -233,7 +245,7 @@ function createGpuStatus({ ollamaUrl, comfyUrl, fetchWithTimeout, tracker, exclu
     return {
       as_of: iso(),
       state: gpuState({
-        sourcesOk: ollama.state === 'ok' && comfy.state === 'ok', imageActive: own.active || imageActive, unresolved: unresolved.length, activeCount,
+        sourcesOk: ollama.state === 'ok' && comfy.state === 'ok', imageActive, reserved, unresolved: unresolved.length, activeCount,
         comfyOther: queue ? queue.running.other + queue.pending.other : 0, resident: resident ? resident.length : 0
       }),
       sources: { ollama: source(ollama), comfy: source(comfy), vram: source(vram) },
@@ -242,10 +254,7 @@ function createGpuStatus({ ollamaUrl, comfyUrl, fetchWithTimeout, tracker, exclu
       image: { reserved, active: own.active, waiters: tracker.gpuWaiterCount(), unresolved, comfy: queue },
       missions,
       vram: vram.vram,
-      wouldRefuseImage: imageAdmission({
-        exclusive: exclusiveGpu === true, activeModels, activeCount, reserved,
-        heldByOwnJob: own.unresolved.some(j => j.holdsReservation), imageActive, comfy, ollama
-      })
+      wouldRefuseImage: imageAdmission({ exclusive: exclusiveGpu === true, activeModels, activeCount, reserved, imageActive, comfy, ollama })
     };
   }
 

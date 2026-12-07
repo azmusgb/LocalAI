@@ -94,8 +94,10 @@ Rules:
 - `policy.keepAlive` is the value in force (`TEXT_KEEP_ALIVE`), so the owner can see `2m` without reading the host.
 - `wouldRefuseImage` restates, from the same reads, what admission would say now. `until` is given only when the sole
   reason is a resident model with an `expiresAt`, and it is that model's own expiry as Ollama reports it: a fact about
-  the model, not a promise that the GPU will be free then. It is computed by a pure function shared with tests; the
-  admission code is not refactored in this phase.
+  the model, not a promise that the GPU will be free then. It is computed by a pure function shared with tests. As built
+  (PR 680): the admission check moved unchanged into `app/gpu.js` beside it so tests can run the real one against the
+  pure one, and one rule was tightened because it failed open: "Ollama is not running" now needs every address tried
+  to have refused the connection, where one refusal among other failures used to be enough.
 - Reads reuse `loadedList` (with the malformed case made a failure for this route), the tracker's getters, the
   mission queue's counts and `isImageActive()`. Two short reads (`/api/ps`, `/queue`, 2 s each), single-flight and
   cached for 2 s so a polling screen cannot load Ollama.
@@ -123,6 +125,11 @@ or clearing its queue (both act on every client's work).
 - Local AI submits every prompt under one fixed `client_id` and records the `prompt_id` ComfyUI returns. ComfyUI's
   `/queue` lists both for running and pending prompts, so Local AI's own work can be recognised from ComfyUI itself,
   including after a restart. Nothing new is persisted.
+**Shipped in phase 1 (PR 680):** the prompt id is recorded (in memory, at most 20, 24 hours), `/api/gpu` lists the job as
+unresolved with how it was recognised (`tracked` by prompt id, or `client_id_only`, which is correlation and not proof:
+another instance or client can use the same id), and the refusal says whose job it is. **Not shipped, and needing its
+own approval:** keeping the image reservation for such a job (the two bullets below). Release timing is unchanged.
+
 - When Local AI stops waiting (timeout), the prompt becomes an **unresolved own job**. While `/queue` still lists it
   the image reservation is kept, so text does not start on a GPU that is still rendering and a new image is refused
   with a reason that says it is Local AI's earlier job. The check is a bounded poll of `/queue` (GET only).

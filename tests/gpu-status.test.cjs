@@ -93,18 +93,19 @@ test('external image: another client\'s ComfyUI work is counted apart from Local
   assert.deepEqual(s.wouldRefuseImage, { refuse: true, code: 'GPU_BUSY', reason: 'ComfyUI is busy with an external image job.', until: null });
 });
 
-test('after a restart: a prompt under Local AI\'s client id is its unresolved job, not external work and not idle', async () => {
+test('after a restart: a prompt under Local AI\'s client id is listed as its unresolved job (client id only), not external work and not idle', async () => {
   const b = createBackends({ queue: { queue_running: [queueItem('old-1', OWN_CLIENT)], queue_pending: [] } });
   const h = status(b); // an empty tracker and no recorded prompt ids, as after a restart
   const s = await h.gpu.summary();
   assert.equal(h.tracker.activeCount(), 0);
   assert.equal(s.state, 'image_unresolved');
-  assert.deepEqual(s.image.unresolved, [{ promptId: 'old-1', runId: null, since: null, holdsReservation: false, holdUntil: null, inQueue: 'running', recognisedBy: 'client_id' }]);
+  assert.deepEqual(s.image.unresolved, [{ promptId: 'old-1', runId: null, since: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]);
   assert.deepEqual(s.image.comfy.running, { total: 1, localAI: 1, other: 0 });
   assert.deepEqual([s.image.reserved, s.image.active], [false, false]);
   assert.equal(s.wouldRefuseImage.code, 'GPU_BUSY');
-  assert.equal(s.wouldRefuseImage.reason, REASONS.comfyOwn);
-  assert.match(s.wouldRefuseImage.reason, /Local AI's earlier image job/);
+  // The client id is correlation, not proof, and the reason says so.
+  assert.equal(s.wouldRefuseImage.reason, REASONS.comfyOwnClientId);
+  assert.match(s.wouldRefuseImage.reason, /submitted under Local AI's client id that this process is not tracking \(after a restart or a timed-out request, or another instance\)/);
   assert.doesNotMatch(s.wouldRefuseImage.reason, /external/);
 });
 
@@ -246,6 +247,12 @@ test('ollamaNotRunning: only a refusal from every address tried, or a port fetch
   assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'ETIMEDOUT')), false);
   assert.equal(ollamaNotRunning(netError('ETIMEDOUT', 'ECONNREFUSED')), false);
   assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'EHOSTUNREACH')), false);
+  // The appliance: host.docker.internal is an IPv4 address that reaches the host and an IPv6 one with no route.
+  assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'ENETUNREACH')), true);
+  assert.equal(ollamaNotRunning(netError('ENETUNREACH', 'ECONNREFUSED')), true);
+  assert.equal(ollamaNotRunning(netError('ENETUNREACH')), false, 'no route alone is not a refusal');
+  assert.equal(ollamaNotRunning(netError('ENETUNREACH', 'ETIMEDOUT')), false);
+  assert.equal(ollamaNotRunning(netError('ECONNREFUSED', 'ENETUNREACH', 'ETIMEDOUT')), false);
   for (const code of ['ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EHOSTUNREACH', 'EAI_AGAIN']) assert.equal(ollamaNotRunning(netError(code)), false, code);
   assert.equal(ollamaNotRunning(new Error('Request timed out')), false);
   assert.equal(ollamaNotRunning(new SyntaxError('Unexpected token')), false);
@@ -265,6 +272,21 @@ test('classifyComfyQueue: own by recorded prompt id first, by client id second; 
   assert.deepEqual(q.running, { total: 1, localAI: 1, other: 0 });
   assert.deepEqual(q.pending, { total: 7, localAI: 2, other: 5 });
   for (const bad of [null, undefined, {}, [], { queue_running: [] }, { queue_running: {}, queue_pending: [] }, 'queue']) assert.equal(classifyComfyQueue(bad), null);
+});
+
+test('a prompt id this process recorded is its own for certain: every id is kept, each with how it was recognised', async () => {
+  const b = createBackends({ queue: { queue_running: [queueItem('p-1')], queue_pending: [queueItem('p-2', OWN_CLIENT), queueItem('old-9', OWN_CLIENT)] } });
+  const jobs = { ...NO_JOBS, promptIds: () => ['p-1', 'p-2', 'p-gone'], snapshot: () => ({ active: false, waiting: [], unresolved: [
+    { promptId: 'p-1', runId: 'run-a', since: '2026-12-06T17:50:00.000Z' }, { promptId: 'p-2', runId: 'run-b', since: '2026-12-06T17:55:00.000Z' }, { promptId: 'p-gone', runId: 'run-c', since: '2026-12-06T17:40:00.000Z' }] }) };
+  const s = await status(b, { area: { isImageActive: () => false, ownImageJobs: jobs } }).gpu.summary();
+  assert.equal(s.state, 'image_unresolved');
+  assert.deepEqual(s.image.unresolved, [
+    { promptId: 'p-1', runId: 'run-a', since: '2026-12-06T17:50:00.000Z', inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' },
+    { promptId: 'p-2', runId: 'run-b', since: '2026-12-06T17:55:00.000Z', inQueue: 'pending', recognisedBy: 'prompt_id', ownership: 'tracked' },
+    { promptId: 'old-9', runId: null, since: null, inQueue: 'pending', recognisedBy: 'client_id', ownership: 'client_id_only' }
+  ], 'p-gone is no longer in the queue, so it is over and not listed');
+  assert.equal(s.wouldRefuseImage.reason, REASONS.comfyOwn, 'a tracked prompt gives the firmer wording');
+  assert.match(REASONS.comfyOwn, /Local AI's earlier image job/);
 });
 
 // ---- The pure function and the real admission, on the same fixtures -------------------------------------------------
@@ -316,6 +338,8 @@ const SCENARIOS = [
   ['Ollama model with no name', { ps: { models: [{ size: 1 }] } }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']],
   ['Ollama refused on one address and timed out on the other', { ps: netError('ECONNREFUSED', 'ETIMEDOUT') }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']],
   ['Ollama not running (refused on every address)', { ps: netError('ECONNREFUSED', 'ECONNREFUSED') }, {}, [false, null]],
+  ['Ollama not running, as the appliance sees it (IPv4 refused, IPv6 has no route)', { ps: netError('ECONNREFUSED', 'ENETUNREACH') }, {}, [false, null]],
+  ['Ollama timed out on IPv4 while IPv6 has no route', { ps: netError('ETIMEDOUT', 'ENETUNREACH') }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']],
   ['both unreadable', { ps: 503, queue: 500 }, {}, [true, 'GPU_OWNERSHIP_UNCERTAIN']]
 ];
 for (const [name, init, opts, [refuse, code]] of SCENARIOS) {
@@ -406,6 +430,10 @@ test('GET /api/gpu through the appliance: answers like /api/busy does under sign
   assert.equal(models.status, 502);
   assert.deepEqual([listed.available, listed.runtimeAvailable, listed.loaded, listed.loadedCount, listed.defaultLoaded], [false, false, null, null, null]);
 
+  // /api/capabilities has its own fallback for a model read that failed: the same unknowns, not [] / 0 / false.
+  const caps = (await (await fetch(`${base}/api/capabilities`)).json()).models;
+  assert.deepEqual([caps.available, caps.runtimeAvailable, caps.loaded, caps.loadedCount, caps.defaultLoaded], [false, false, null, null, null]);
+
   // The same access rule as /api/busy, whatever that rule is: report mode lets a LAN device read, required refuses it.
   for (const [origin, want] of [[base, 200], [locked, 401]]) {
     const [busy, gpu] = await Promise.all([fetch(`${origin}/api/busy`, { headers: remote }), fetch(`${origin}/api/gpu`, { headers: remote })]);
@@ -418,4 +446,13 @@ test('GET /api/gpu through the appliance: answers like /api/busy does under sign
     assert.equal(gpu.status, busy.status, method);
     assert.notEqual(gpu.status, 200, method);
   }
+});
+
+test('the one-word state is image_active while an image request holds the reservation, before its job has started', () => {
+  const { gpuState } = require('../app/gpu');
+  const quiet = { sourcesOk: true, imageActive: false, unresolved: 0, activeCount: 0, comfyOther: 0, resident: 0 };
+  assert.equal(gpuState(quiet), 'idle');
+  assert.equal(gpuState({ ...quiet, reserved: true }), 'image_active', 'admission is still reading ComfyUI and Ollama: not idle');
+  assert.equal(gpuState({ ...quiet, reserved: true, resident: 1 }), 'image_active');
+  assert.equal(gpuState({ ...quiet, reserved: true, sourcesOk: false }), 'unknown', 'a failed source still wins');
 });
