@@ -34,7 +34,11 @@ function setup(t, { exclusiveGpu = false, init = {}, limitMs = LIMIT_MS } = {}) 
     return pending;
   }
   // Text is made to wait: a request for the model does not get the GPU (50 ms of real time is the test's patience).
-  const textWaits = () => assert.rejects(tracker.acquire(MODEL, { timeoutMs: 50 }), { code: 'MODEL_TIMEOUT' });
+  // The tracker's own wait timer is unref'd, so the test keeps the event loop open while it waits.
+  const textWaits = async () => {
+    const keep = setTimeout(() => {}, 5000);
+    try { await assert.rejects(tracker.acquire(MODEL, { timeoutMs: 50 }), { code: 'MODEL_TIMEOUT' }); } finally { clearTimeout(keep); }
+  };
   const textStarts = async () => (await tracker.acquire(MODEL, { timeoutMs: 1000 }))();
   return { b, clock, tracker, h, gpu, jobs, timeOut, textWaits, textStarts, generate: h.generate, check: externalBusy };
 }
