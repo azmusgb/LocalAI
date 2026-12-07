@@ -148,9 +148,10 @@ function imageAdmission({ exclusive = false, activeModels = [], activeCount = ac
 
 // The one-word state (the design's States table, plus image_unresolved). `unknown` whenever Ollama or ComfyUI could not
 // be read: what Local AI knows of its own work is still in the answer's own fields.
-function gpuState({ sourcesOk, imageActive, unresolved, activeCount, comfyOther, resident }) {
+function gpuState({ sourcesOk, imageActive, reserved = false, unresolved, activeCount, comfyOther, resident }) {
   if (!sourcesOk) return 'unknown';
-  if (imageActive) return 'image_active';
+  // The reservation alone counts: an image request holds it while admission is still looking, before its job starts.
+  if (imageActive || reserved) return 'image_active';
   if (unresolved > 0) return 'image_unresolved';
   if (activeCount > 0) return 'text_active';
   if (comfyOther > 0) return 'external_image';
@@ -242,7 +243,7 @@ function createGpuStatus({ ollamaUrl, comfyUrl, fetchWithTimeout, tracker, exclu
     return {
       as_of: iso(),
       state: gpuState({
-        sourcesOk: ollama.state === 'ok' && comfy.state === 'ok', imageActive, unresolved: unresolved.length, activeCount,
+        sourcesOk: ollama.state === 'ok' && comfy.state === 'ok', imageActive, reserved, unresolved: unresolved.length, activeCount,
         comfyOther: queue ? queue.running.other + queue.pending.other : 0, resident: resident ? resident.length : 0
       }),
       sources: { ollama: source(ollama), comfy: source(comfy), vram: source(vram) },

@@ -422,6 +422,10 @@ test('GET /api/gpu through the appliance: answers like /api/busy does under sign
   assert.equal(models.status, 502);
   assert.deepEqual([listed.available, listed.runtimeAvailable, listed.loaded, listed.loadedCount, listed.defaultLoaded], [false, false, null, null, null]);
 
+  // /api/capabilities has its own fallback for a model read that failed: the same unknowns, not [] / 0 / false.
+  const caps = (await (await fetch(`${base}/api/capabilities`)).json()).models;
+  assert.deepEqual([caps.available, caps.runtimeAvailable, caps.loaded, caps.loadedCount, caps.defaultLoaded], [false, false, null, null, null]);
+
   // The same access rule as /api/busy, whatever that rule is: report mode lets a LAN device read, required refuses it.
   for (const [origin, want] of [[base, 200], [locked, 401]]) {
     const [busy, gpu] = await Promise.all([fetch(`${origin}/api/busy`, { headers: remote }), fetch(`${origin}/api/gpu`, { headers: remote })]);
@@ -434,4 +438,13 @@ test('GET /api/gpu through the appliance: answers like /api/busy does under sign
     assert.equal(gpu.status, busy.status, method);
     assert.notEqual(gpu.status, 200, method);
   }
+});
+
+test('the one-word state is image_active while an image request holds the reservation, before its job has started', () => {
+  const { gpuState } = require('../app/gpu');
+  const quiet = { sourcesOk: true, imageActive: false, unresolved: 0, activeCount: 0, comfyOther: 0, resident: 0 };
+  assert.equal(gpuState(quiet), 'idle');
+  assert.equal(gpuState({ ...quiet, reserved: true }), 'image_active', 'admission is still reading ComfyUI and Ollama: not idle');
+  assert.equal(gpuState({ ...quiet, reserved: true, resident: 1 }), 'image_active');
+  assert.equal(gpuState({ ...quiet, reserved: true, sourcesOk: false }), 'unknown', 'a failed source still wins');
 });
