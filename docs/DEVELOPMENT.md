@@ -147,7 +147,15 @@ New `tests/*.test.cjs` and `tests/*-ui.mjs` files are picked up automatically by
 
 ## CI
 
-**There are no GitHub Actions workflows; PRs are checked locally:** `npm run ci -- <PR number>`
+**Local CI is the gate that merges and releases.** GitHub also runs `.github/workflows/ci.yml` (`ci`) on every pull
+request and push to `main`: `portable` (`npm test` and the static checks) and `browser (1)` to `browser (3)` (the browser
+suites in three shards). It is the portable part of local CI on hosted runners and is additive: it has no PowerShell
+steps, kit drift check, timing or pixel suites, and nothing that needs the appliance (the workflow's header lists what
+is left out and why). Two things are true and are not the same. What GitHub enforces: nothing (`main` has no branch protection or required
+status checks, and `npm run ship` reads only `local-ci`). What a release requires: every check on the exact PR head,
+`local-ci` and the hosted ones, green before shipping; a red, cancelled or missing hosted check is a failure to fix or
+explain in the PR, never one to ship past. PRs are checked locally with
+`npm run ci -- <PR number>`
 (`scripts/local-ci.mjs`) runs the steps below on the PR merged with `main`, in a throwaway worktree, against fresh servers, and posts a `local-ci` commit status (pending,
 then success or failure) to the PR. `--no-post` skips posting; with no PR number it tests the current checkout and
 never posts. `npm run ship -- <PR number>` (`--merge`) does the same and then, only on green, merges with

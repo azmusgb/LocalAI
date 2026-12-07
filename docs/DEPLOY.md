@@ -192,7 +192,7 @@ live only in `C:\LocalAI\stack\stack.env`, which is readable by your account and
 | Script | Does |
 |---|---|
 | `deploy\stack\Install-LocalAI-Stack.ps1` | New host: creates `stack.env` with new secrets (reusing the PowerShell bridge tokens if present), the mounted folders and a first copy of the app; starts the stack, waits for `/healthz`, opens the firewall and trusts the HTTPS CA. `-DryRun` plans only. `-Adopt` recreates containers that were made by hand, keeping volumes and the old containers (`*-pre-compose`, set never to restart) for rollback; they are [tidied after 7 days](#old-backup-containers). |
-| `deploy\stack\Export-LocalAI-StackEnv.ps1` | Writes the running stack's secrets to `stack.env` so a rebuild keeps the same keys (above all `N8N_ENCRYPTION_KEY`, without which n8n's saved credentials can't be read). Back the file up. |
+| `deploy\stack\Export-LocalAI-StackEnv.ps1` | Writes the running stack's secrets to `stack.env` so a rebuild keeps the same keys (above all `N8N_ENCRYPTION_KEY`, without which n8n's saved credentials can't be read). Back the file up. An existing `stack.env` is merged, never rebuilt: every line stays as it is, names it lacks are added from the containers, and a value that differs from the running one is reported by name and kept unless `-TakeRunning NAME` asks for it. The result must pass `docker compose config` before it replaces the file, a `stack.env.bak-<time>` copy is left beside it, and `-DryRun` only reports. |
 | `deploy\stack\Test-LocalAI-Stack.ps1` | Compares every running container with `compose.yml` (image, restart, ports, mounts, network, command, environment values) without changing anything or printing values. |
 
 Run them from a normal Windows session, not SSH: Docker's credential helper can't pull images over SSH.
@@ -371,6 +371,8 @@ child process and keep its output, rather than calling it inline:
 - no `.env`, `.key`, `.pem`, `.pfx` or `.p12` files in `app`;
 - the native tests `release`, `storage`, `storage-api` and `agent-orchestrator`, run with the appliance image's
   own Node (`docker run` of the `local-ai-appliance` image), or with local Node when `-LocalNode` is passed (CI);
+- `tests\Test-LocalAI-StackEnvExport.ps1`: the `stack.env` exporter against simulated Docker (an existing file is merged,
+  never rebuilt);
 - `tests\Test-LocalAI-DeployContracts.ps1`: the deploy and rollback scripts against simulated Docker and git.
 
 ## Rollback
