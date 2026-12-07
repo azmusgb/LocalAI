@@ -127,8 +127,9 @@ or clearing its queue (both act on every client's work).
   including after a restart. Nothing new is persisted.
 **Shipped in phase 1 (PR 680):** the prompt id is recorded (in memory, at most 20, 24 hours), `/api/gpu` lists the job as
 unresolved with how it was recognised (`tracked` by prompt id, or `client_id_only`, which is correlation and not proof:
-another instance or client can use the same id), and the refusal says whose job it is. **Not shipped, and needing its
-own approval:** keeping the image reservation for such a job (the two bullets below). Release timing is unchanged.
+another instance or client can use the same id), and the refusal says whose job it is. **Not in phase 1:** keeping the
+image reservation for such a job (the two bullets below); that is the hold PR of 7 Dec 2026, recorded under "Lifecycle
+review" below, and it ships only on the owner's approval of that PR.
 
 - When Local AI stops waiting (timeout), the prompt becomes an **unresolved own job**. While `/queue` still lists it
   the image reservation is kept, so text does not start on a GPU that is still rendering and a new image is refused
@@ -141,6 +142,37 @@ own approval:** keeping the image reservation for such a job (the two bullets be
   shown as Local AI's unresolved job, not as external work; anything else in the queue stays external.
 - One prompt may be removed from ComfyUI's pending list by id (`POST /queue` with `delete`) only if it is Local AI's
   own and still pending. A running prompt is never interrupted in shared mode.
+
+### Lifecycle review, 7 Dec 2026 (after Release B, at `6036cbd3`): what was found and what the hold PR does
+
+Evidence is from fixtures (`tests/gpu-own-image-jobs.test.cjs`); nothing was provoked on the host.
+
+| # | Finding | Kind | Disposition |
+|---|---|---|---|
+| L1 | Shared mode, image past its time limit: the request answers 500 and its reservation is released at once while ComfyUI's `/queue` still lists Local AI's prompt. `tracker.acquire` then succeeds, so Local AI's own chat, journal or mission starts on the GPU its own image is rendering. Images and text taking turns is the tracker's one guarantee, and Local AI's own work broke it. | Confirmed defect (in code; reproduced by a test that failed before the change). Its effect on the host (VRAM pressure, a slow or failed chat or image) was not measured. | Fixed: the bounded hold below. |
+| L2 | After a restart the tracker is empty. A prompt Local AI submitted before it is recognised only by client id. Chat may start beside it. | Risk, accepted. | No hold. A client id is correlation, not proof, and chat is not held for any other client's ComfyUI job either; holding here would be scheduling on an unproven claim. Images stay refused while it is queued (fail closed), `/api/gpu` says `client_id_only`. Proof after a restart would need the prompt id persisted at submit time; not shown to be necessary (a deploy waits for running runs, so a restart mid-image needs a crash). |
+| L3 | A hold does not survive a restart (it is in memory). | Risk, accepted. | Same as L2. |
+| L4 | A picture ComfyUI finishes after the timeout or a restart is never recorded: the run stays failed and the file stays in ComfyUI's output folder, outside Library. | Confirmed gap, not changed here. | Its own change (adopting a late result needs a rule for runs the owner has already retried). |
+| L5 | A client that disconnects mid-image: the request keeps running to its end and the reservation is released then. | Correct as built; pinned by a test. | None. |
+| L6 | Exclusive mode interrupts its one graph on timeout and releases at once. | Unchanged; pinned by a test. | None. |
+
+The hold, as built:
+
+- Only a prompt id this process recorded holds anything. The timed-out request hands its reservation to the job; nothing
+  new is reserved, and no path creates a hold without a request that was admitted.
+- While held: Local AI's text waits exactly as it does behind a running image (`waitIfGpuReserved`), and a new image is
+  refused `GPU_BUSY` with "GPU is still held by Local AI's earlier image job…". `/api/gpu` says `image_unresolved`,
+  `image.reserved: true`, `image.active: false`, and the job carries `holdsReservation` and `holdUntil`.
+- The hold ends when a `GET /queue` (every 5 s, 5 s limit each) answers without the prompt id, or at the bound: the
+  job's own time limit again, capped at 15 minutes. An unreadable or malformed queue is not "finished" and ends nothing
+  before the bound.
+- Cost, stated plainly: after an image times out, chat can be kept waiting up to 7 more minutes (Fast and Quality, one
+  image) or 15 more (Best, or several images). Each waiting chat still gives up after its own limit (180 s) with
+  "Timed out waiting for GPU". Before this change chat started at once, on a GPU that was still rendering.
+- Past the bound the reservation is released, the job stays listed (`holdsReservation: false`), no timer reads ComfyUI
+  for it any more, and images stay refused while `/queue` shows it, as in phase 1.
+- Not done: no interrupt, no queue change (the pending-delete bullet above stays unbuilt), no unload, no hold for a
+  client-id match or another client's work, no persistence, no scheduling. Chat's own error text is unchanged.
 
 ## Phase 2: refusals the owner can act on (approved)
 

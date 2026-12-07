@@ -99,7 +99,7 @@ test('after a restart: a prompt under Local AI\'s client id is listed as its unr
   const s = await h.gpu.summary();
   assert.equal(h.tracker.activeCount(), 0);
   assert.equal(s.state, 'image_unresolved');
-  assert.deepEqual(s.image.unresolved, [{ promptId: 'old-1', runId: null, since: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]);
+  assert.deepEqual(s.image.unresolved, [{ promptId: 'old-1', runId: null, since: null, holdsReservation: false, holdUntil: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]);
   assert.deepEqual(s.image.comfy.running, { total: 1, localAI: 1, other: 0 });
   assert.deepEqual([s.image.reserved, s.image.active], [false, false]);
   assert.equal(s.wouldRefuseImage.code, 'GPU_BUSY');
@@ -281,9 +281,9 @@ test('a prompt id this process recorded is its own for certain: every id is kept
   const s = await status(b, { area: { isImageActive: () => false, ownImageJobs: jobs } }).gpu.summary();
   assert.equal(s.state, 'image_unresolved');
   assert.deepEqual(s.image.unresolved, [
-    { promptId: 'p-1', runId: 'run-a', since: '2026-12-06T17:50:00.000Z', inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' },
-    { promptId: 'p-2', runId: 'run-b', since: '2026-12-06T17:55:00.000Z', inQueue: 'pending', recognisedBy: 'prompt_id', ownership: 'tracked' },
-    { promptId: 'old-9', runId: null, since: null, inQueue: 'pending', recognisedBy: 'client_id', ownership: 'client_id_only' }
+    { promptId: 'p-1', runId: 'run-a', since: '2026-12-06T17:50:00.000Z', holdsReservation: false, holdUntil: null, inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' },
+    { promptId: 'p-2', runId: 'run-b', since: '2026-12-06T17:55:00.000Z', holdsReservation: false, holdUntil: null, inQueue: 'pending', recognisedBy: 'prompt_id', ownership: 'tracked' },
+    { promptId: 'old-9', runId: null, since: null, holdsReservation: false, holdUntil: null, inQueue: 'pending', recognisedBy: 'client_id', ownership: 'client_id_only' }
   ], 'p-gone is no longer in the queue, so it is over and not listed');
   assert.equal(s.wouldRefuseImage.reason, REASONS.comfyOwn, 'a tracked prompt gives the firmer wording');
   assert.match(REASONS.comfyOwn, /Local AI's earlier image job/);
@@ -455,4 +455,9 @@ test('the one-word state is image_active while an image request holds the reserv
   assert.equal(gpuState({ ...quiet, reserved: true }), 'image_active', 'admission is still reading ComfyUI and Ollama: not idle');
   assert.equal(gpuState({ ...quiet, reserved: true, resident: 1 }), 'image_active');
   assert.equal(gpuState({ ...quiet, reserved: true, sourcesOk: false }), 'unknown', 'a failed source still wins');
+  // A reservation kept by a timed-out job is not a request drawing an image.
+  assert.equal(gpuState({ ...quiet, reserved: true, heldByOwnJob: true, unresolved: 1 }), 'image_unresolved');
+  assert.equal(gpuState({ ...quiet, reserved: true, heldByOwnJob: true, imageActive: true, unresolved: 1 }), 'image_active');
+  assert.equal(imageAdmission({ reserved: true, heldByOwnJob: true }).reason, REASONS.ownImageHeld);
+  assert.equal(imageAdmission({ reserved: true }).reason, REASONS.imageReserved);
 });

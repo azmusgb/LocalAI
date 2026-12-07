@@ -140,6 +140,29 @@ test('an earlier Local AI image still in ComfyUI says how it was matched, with t
   assert.match(tracked.images.details[0], /^Prompt p-2 · pending in ComfyUI · run run-9 · since /);
 });
 
+test('a timed-out image that still holds the GPU says chat waits for it, and until when at the latest', () => {
+  const job = { promptId: 'p-3', runId: 'run-3', since: '2026-12-06T18:00:03.000Z', holdsReservation: true, holdUntil: '2026-12-06T18:07:03.000Z', inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' };
+  const image = { reserved: true, active: false, waiters: 1, unresolved: [job], comfy: { running: { total: 1, localAI: 1, other: 0 }, pending: { total: 0, localAI: 0, other: 0 } } };
+  const refusal = { refuse: true, code: 'GPU_BUSY', reason: 'GPU is still held by Local AI\'s earlier image job.', until: null };
+  const d = say(reading({ state: 'image_unresolved', image, wouldRefuseImage: refusal }));
+  assert.equal(d.now.text, 'ComfyUI is still working on an earlier Local AI image', 'held by a job nobody waits for is not "drawing an image"');
+  assert.match(d.images.lines.at(-1), /^Chat and other text work can't start until it finishes, or \d{1,2}[:.]07.* at the latest$/);
+  assert.ok(d.images.lines.includes('1 Local AI request is waiting for the GPU'));
+  assert.deepEqual(d.admission.lines, ['Wait for that image to finish.']);
+
+  // Past the bound, or after a restart, nothing is held: the line is not shown.
+  for (const free of [{ ...job, holdsReservation: false, holdUntil: null }, { promptId: 'c0ffee-1', runId: null, since: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]) {
+    assert.doesNotMatch(everything(say(reading({ state: 'image_unresolved', image: { ...image, reserved: false, waiters: 0, unresolved: [free] }, wouldRefuseImage: refusal }))), /can't start/);
+  }
+  // A hold with no readable time still says chat waits, without inventing one.
+  assert.equal(say(reading({ state: 'image_unresolved', image: { ...image, unresolved: [{ ...job, holdUntil: null }] }, wouldRefuseImage: refusal })).images.lines.at(-1), 'Chat and other text work can\'t start until it finishes');
+  // An out-of-date reading says what was so, not what is.
+  assert.match(say({ ...reading({ state: 'image_unresolved', image, wouldRefuseImage: refusal }), stale: true, age_ms: 7200 }).images.lines.at(-1), /^Chat and other text work couldn't start until it finished, or /);
+  // Two earlier images: "it" would not say which.
+  const two = say(reading({ state: 'image_unresolved', image: { ...image, unresolved: [job, { promptId: 'c0ffee-1', runId: null, since: null, inQueue: 'pending', recognisedBy: 'client_id', ownership: 'client_id_only' }] }, wouldRefuseImage: refusal }));
+  assert.match(two.images.lines.at(-1), /^Chat and other text work can't start until one of them finishes, or /);
+});
+
 test('another client\'s image job is named as theirs', () => {
   const d = say(reading({ state: 'external_image', image: { reserved: false, active: false, waiters: 0, unresolved: [], comfy: { running: { total: 1, localAI: 0, other: 1 }, pending: { total: 2, localAI: 0, other: 2 } } }, wouldRefuseImage: { refuse: true, code: 'GPU_BUSY', reason: 'ComfyUI is busy with an external image job.', until: null } }));
   assert.equal(d.now.text, 'ComfyUI is working on another client\'s image job');
@@ -298,7 +321,6 @@ test('the section is wired: loaded by the page, precached, polled no faster than
   // It reads, and only reads: one GET, nothing posted.
   assert.deepEqual([...source.matchAll(/fetch\(([^,)]+)/g)].map(m => m[1]), ['\'/api/gpu\'']);
   assert.doesNotMatch(source, /method:\s*'(POST|PUT|DELETE|PATCH)'/);
-  assert.doesNotMatch(source, /holdsReservation|holdUntil/);
 });
 
 test('the Models page does not show an unread loaded list as zero or as "not loaded"', () => {

@@ -213,6 +213,8 @@
         const since = clock(j?.since);
         images.details.push([`Prompt ${j?.promptId || 'with no id'}`, j?.inQueue ? `${j.inQueue} in ComfyUI` : 'not seen in ComfyUI\'s queue', j?.runId ? `run ${j.runId}` : null, since ? `since ${since}` : null].filter(Boolean).join(' · '));
       }
+      const held = jobs.find(j => j?.holdsReservation === true);
+      if (held) images.lines.push(`Chat and other text work ${was('can\'t', 'couldn\'t')} start until ${jobs.length > 1 ? 'one of them' : 'it'} ${was('finishes', 'finished')}${clock(held.holdUntil) ? `, or ${clock(held.holdUntil)} at the latest` : ''}`);
       if (byClient) images.details.push('Matched by client id only: Local AI has no record of starting it (it restarted since).');
       if (byClient < jobs.length) images.details.push('Local AI stopped waiting for it; ComfyUI did not stop.');
     }
