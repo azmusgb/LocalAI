@@ -26,8 +26,8 @@ container `local-ai-appliance` on a Windows host, UI on port 3080. Docs index: `
    reuses that result ("(reused)" on the check) instead of testing it again; `--fresh` forces a full run. Merge only on a green `local-ci`. Runs on one machine queue (the PR shows
    "Queued behind PR #N"), so start yours and let it wait; never kill another session's run.
    GitHub also runs `.github/workflows/ci.yml` on every PR and push to `main` (`portable`, `browser (1)` to `(3)`): the
-   portable part of local CI, additive. Nothing requires it and ship doesn't read it, so read every check on the PR head
-   yourself before shipping and explain a red one; don't ship past it. See `docs/DEVELOPMENT.md` (CI).
+   portable part of local CI. GitHub doesn't enforce it and ship doesn't read it, but it is part of the gate: ship only
+   when every check on the exact PR head, local and hosted, is green. See `docs/DEVELOPMENT.md` (CI).
 2. Merge with `npm run ship -- <PR number>` (local CI, then merge, then it moves `release` to the merge commit). The
    host's `LocalAI Safe Deploy` task deploys **`release`**, not `main`, within about 5 minutes and rolls back by itself.
    Never push to `main` or `release` directly; `.githooks/pre-push` refuses it, and a commit on `main` that ship didn't

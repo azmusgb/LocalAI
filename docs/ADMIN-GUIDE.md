@@ -31,7 +31,7 @@ Manual deploys and rollback: [Deploy](DEPLOY.md).
 ## Check a change before merging (local CI)
 
 Local CI on the Mac is the gate. GitHub also runs a hosted `ci` workflow on each pull request (the portable part of the
-same checks; see [Development › CI](DEVELOPMENT.md#ci)), which nothing requires, so read its result before shipping:
+same checks; see [Development › CI](DEVELOPMENT.md#ci)), which GitHub does not enforce but a release still needs green:
 
 ```sh
 npm run ci -- <PR number>
