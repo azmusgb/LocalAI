@@ -467,8 +467,11 @@ await check('Make this a fact: on short shared notes only; it moves the note int
   assert.equal(await card('mem-s3').getByRole('button', { name: 'Make this a fact' }).isEnabled(), true);
   // Choosing a project and coming back to Shared redraws the notes; the button comes back with them.
   await page.locator('#memoryProject').selectOption('prj-1');
+  // The project note is already in the unfiltered response. Wait for the shared note to leave the rendered list,
+  // not just for the project note to exist: the old cards stay visible until the filtered response is rendered.
+  await card('mem-s3').waitFor({ state: 'detached', ...T });
   await card('mem-p1').waitFor(T);
-  assert.equal(await page.locator('#memoryList [data-mem-fact]').count(), 0);
+  assert.equal(await page.locator('#memoryList [data-mem-fact]').count(), 0, 'project view has no promotion buttons');
   await page.locator('#memoryProject').selectOption('');
   await card('mem-s3').locator('[data-mem-fact]').waitFor(T);
   assert.deepEqual(page.errors, []);
