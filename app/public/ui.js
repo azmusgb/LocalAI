@@ -3170,9 +3170,10 @@ const q=(s,r=document)=>r.querySelector(s);
 const DONE_KEY='localai.firstRun.done',DIAG_KEY='localai.diagnostics';
 const pref={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
 const esc=LocalAIKit.esc;
-async function getJson(url){const r=await fetch(url,{cache:'no-store'});return r.json()}
+// ok: an error answer is a failed read too (not for models and status: theirs say what is down).
+async function getJson(url,ok){const r=await fetch(url,{cache:'no-store'});if(ok&&!r.ok)throw 0;return r.json()}
 let config=null;
-async function loadConfig(){if(!config)config=await getJson('/api/config').catch(()=>({}));return config}
+async function loadConfig(){if(!config)config=await getJson('/api/config',1).catch(()=>null)}
 
 // Get started: shown until dismissed, and only while something is missing (no model yet, or nothing made yet).
 const SAMPLES=[
@@ -3183,7 +3184,7 @@ const SAMPLES=[
 function stepHtml(id,title){return `<li data-step="${id}" data-state="checking"><span class="first-run-mark" aria-hidden="true"></span><div><strong>${title}</strong><div class="first-run-detail">Checking…</div></div></li>`}
 function setStep(card,id,state,html){const li=q(`[data-step="${id}"]`,card);if(!li)return;li.dataset.state=state;q('.first-run-detail',li).innerHTML=html}
 async function checkSteps(card){
- const [status,models]=await Promise.all([getJson('/api/status').catch(()=>null),getJson('/api/models').catch(()=>null)]);
+ const [status,models]=await Promise.all([getJson('/api/status').catch(()=>null),getJson('/api/models').catch(()=>null),loadConfig()]);
  const coreDown=(status?.services||[]).filter(s=>s.required!==false&&s.state==='DOWN');
  if(!status)setStep(card,'service','todo','Local AI did not answer. Check that Docker Desktop is running on the Windows host, then reload this page.');
  else if(coreDown.length)setStep(card,'service','todo',`Running, but ${esc(coreDown.map(s=>s.label||s.name).join(', '))} ${coreDown.length===1?'is':'are'} not answering. <a href="#" data-goto="status">See Assistant status</a>`);
@@ -3204,9 +3205,10 @@ function runSample(s){
 async function mountFirstRun(){
  if(pref.get(DONE_KEY)==='1')return;
  const home=q('#home'),hero=q('#homeRecentSection');if(!home||!hero||q('#firstRun'))return;
- const [models,runs]=await Promise.all([getJson('/api/models').catch(()=>null),getJson('/api/runs?limit=1').catch(()=>null)]);
- if(models?.defaultInstalled&&(runs?.items||[]).length)return; // anything in Work: a first task was tried
- await loadConfig();
+ const [models,runs]=await Promise.all([getJson('/api/models').catch(()=>null),getJson('/api/runs?limit=1',1).catch(()=>null)]);
+ // A read that failed is not "nothing made yet": no card, and the reads are made again on the next page change.
+ if(!models||!runs)return addEventListener('hashchange',mountFirstRun,{once:true});
+ if(models.defaultInstalled&&(runs.items||[]).length)return; // anything in Work: a first task was tried
  const card=document.createElement('section');card.id='firstRun';card.className='first-run card';card.setAttribute('aria-labelledby','firstRunTitle');
  card.innerHTML=`<div class="first-run-head"><div><h2 id="firstRunTitle">Get started</h2><p>Two checks, then try a first task. Everything runs on this computer.</p></div><button type="button" class="icon-btn" data-first-run-dismiss aria-label="Hide Get started">×</button></div>
  <ol class="first-run-steps">${stepHtml('service','Local AI is running')}${stepHtml('model','A language model is installed')}<li data-step="try" data-state="todo"><span class="first-run-mark" aria-hidden="true"></span><div><strong>Try a first task</strong><div class="first-run-detail">Pick one. It runs right here, and the result is in Work. Tap ☆ Keep to keep it in your Library.</div><div class="first-run-samples">${SAMPLES.map((s,i)=>`<button type="button" class="btn-outline" data-sample="${i}"><span>${esc(s.label)}</span><small>${esc(s.text)}</small></button>`).join('')}</div></div></li></ol>
@@ -3240,8 +3242,10 @@ async function mountHomeLocation(){
  row.innerHTML='<span><strong data-voice-home-label>Home location</strong><small data-voice-home-note>Used for spoken weather when your phone does not share where it is.</small></span><button type="button" class="btn-outline">Change…</button>';
  status.appendChild(row);
  const label=q('[data-voice-home-label]',row),note=q('[data-voice-home-note]',row);
- const show=h=>{label.textContent='Home location: '+(h&&h.place?h.place:'Not set')};
- show(await getJson('/api/voice/home').catch(()=>({})));
+ // A read that failed is not "Not set": it says so, and is read again on the next page change.
+ let read;const show=h=>{read=h;label.textContent='Home location: '+(h?h.place||'Not set':"Couldn't read it")};
+ const load=async()=>read||show(await getJson('/api/voice/home',1).catch(()=>null));
+ addEventListener('hashchange',load);load();
  q('button',row).addEventListener('click',async()=>{
   const a=await window.LocalAIUI.ask({title:'Home location',effect:'A city, like Phoenix, AZ.',confirmLabel:'Save',input:{label:'City',type:'text'}});
   if(!a.ok||!String(a.value||'').trim())return;
