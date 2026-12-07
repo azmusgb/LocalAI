@@ -1,10 +1,11 @@
 'use strict';
 
 // What Local AI knows about its own ComfyUI job after it stops waiting for it (a timeout), after the client goes away,
-// and after a restart (docs/superpowers/specs/2026-12-06-gpu-resources-design.md, "Phase 1, continued"). This release
-// only records and reports: admission decides exactly what it did before (anything in ComfyUI's queue refuses an image,
-// and the reservation is released when the request ends); only the reason names whose job it is. Nothing is held,
-// interrupted or cleared. The clock is the test's: a 3 s job limit runs in milliseconds.
+// and after a restart (docs/superpowers/specs/2026-12-06-gpu-resources-design.md, "Phase 1, continued"). On a shared
+// GPU a timed-out job keeps the image reservation while ComfyUI's queue still lists its prompt id (so Local AI's own
+// text does not start on a GPU its own image is still rendering), up to a bound; a queue that cannot be read is not
+// "finished". After a restart nothing is held: a client id is correlation, not proof. Nothing is ever interrupted,
+// cleared or unloaded. The clock is the test's: a 3 s job limit runs in milliseconds.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
@@ -14,104 +15,165 @@ const { BAD_JSON, OWN_CLIENT, createBackends, createClock, makeImagesHarness, ne
 
 const LIMIT_MS = 3000;
 const LONG_MS = 60000; // for the one test where the job finishes in time
+const POLL_MS = 1000; // how often a held job's place in ComfyUI's queue is read
+const MODEL = 'qwen3:4b-instruct-32k';
 
 // The image area, the real admission check and GET /api/gpu's reader over one fixture ComfyUI and Ollama.
 function setup(t, { exclusiveGpu = false, init = {}, limitMs = LIMIT_MS } = {}) {
   const b = createBackends(init), clock = createClock(), tracker = createModelUsageTracker();
   let h = null;
   const externalBusy = createExternalGpuCheck({ comfyUrl: 'http://comfy.test', ollamaUrl: 'http://ollama.test', fetchWithTimeout: b.fetch, exclusiveGpu, isImageActive: () => h.images.isImageActive(), ownImageJobs: () => h.images.ownImageJobs });
-  h = makeImagesHarness(t, { tracker, exclusiveGpu, externalBusy, fetch: b.fetch, timing: { now: clock.now, sleep: clock.sleep, imageTimeoutMs: limitMs, historyPollMs: 1000 } });
+  h = makeImagesHarness(t, { tracker, exclusiveGpu, externalBusy, fetch: b.fetch, timing: { now: clock.now, sleep: clock.sleep, imageTimeoutMs: limitMs, historyPollMs: 1000, holdPollMs: POLL_MS } });
   const gpu = createGpuStatus({ ollamaUrl: 'http://ollama.test', comfyUrl: 'http://comfy.test', fetchWithTimeout: b.fetch, tracker, exclusiveGpu, keepAlive: '2m', images: () => h.images, json() {}, now: clock.now, cacheMs: 0 });
   const jobs = () => h.images.ownImageJobs.snapshot().unresolved;
   // An image request that ComfyUI accepts and then does not finish inside the limit.
   async function timeOut() {
     const pending = h.generate();
     await clock.settle(); // admitted, submitted, and now waiting for ComfyUI
-    await clock.advance(LIMIT_MS);
+    await clock.advance(limitMs);
     return pending;
   }
-  return { b, clock, tracker, h, gpu, jobs, timeOut, generate: h.generate, check: externalBusy };
+  // Text is made to wait: a request for the model does not get the GPU (50 ms of real time is the test's patience).
+  const textWaits = () => assert.rejects(tracker.acquire(MODEL, { timeoutMs: 50 }), { code: 'MODEL_TIMEOUT' });
+  const textStarts = async () => (await tracker.acquire(MODEL, { timeoutMs: 1000 }))();
+  return { b, clock, tracker, h, gpu, jobs, timeOut, textWaits, textStarts, generate: h.generate, check: externalBusy };
 }
 // On a shared GPU the only thing ever sent that is not a GET is the prompt itself: no interrupt, no queue change, no unload.
 const onlyPromptsPosted = b => assert.deepEqual([...new Set(b.posts())].filter(p => p !== '/prompt'), []);
 
-test('timeout on a shared GPU: the prompt id is kept as an unresolved own job; the reservation is released as before', async t => {
+const SINCE = '2026-12-06T18:00:03.000Z', HOLD_UNTIL = '2026-12-06T18:00:06.000Z'; // the timeout, and the job's limit again
+
+test('timeout on a shared GPU: while ComfyUI still lists the prompt, the reservation is kept, text waits and a new image is refused', async t => {
   const s = setup(t);
   const res = await s.timeOut();
   assert.equal(res.statusCode, 500);
   assert.equal(res.body.code, 'COMFY_TIMEOUT');
   assert.match(res.body.error, /timed out after 3 seconds/);
   assert.equal(s.h.runLedger.get(res.body.runId).status, 'failed');
-
-  // Unchanged behaviour: the request is over, so the reservation is released and text is not made to wait.
-  assert.equal(s.tracker.isGpuReserved(), false);
-  assert.equal(s.h.images.isImageActive(), false);
-  (await s.tracker.acquire('qwen3:4b-instruct-32k', { timeoutMs: 1000 }))();
-
-  // New knowledge: the prompt is remembered with its run.
-  assert.deepEqual(s.jobs(), [{ promptId: 'p-1', runId: res.body.runId, since: '2026-12-06T18:00:03.000Z' }]);
   assert.deepEqual(s.b.running.map(item => item[1]), ['p-1'], 'the prompt was left running in ComfyUI');
-  onlyPromptsPosted(s.b);
 
-  // A second image is refused, as it always was while ComfyUI is busy; the reason now says it is Local AI's own job.
+  // The request is over, but the GPU is not free: Local AI's own image is still rendering on it.
+  assert.equal(s.h.images.isImageActive(), false, 'no request is waiting for an image');
+  assert.equal(s.tracker.isGpuReserved(), true, 'the job keeps the image reservation');
+  await s.textWaits();
+  assert.deepEqual(s.jobs(), [{ promptId: 'p-1', runId: res.body.runId, since: SINCE, holdsReservation: true, holdUntil: HOLD_UNTIL }]);
+
   const second = await s.generate();
-  assert.deepEqual([second.statusCode, second.body.code, second.body.error], [503, 'GPU_BUSY', REASONS.comfyOwn]);
+  assert.deepEqual([second.statusCode, second.body.code, second.body.error], [503, 'GPU_BUSY', REASONS.ownImageHeld]);
   assert.match(second.body.error, /Local AI's earlier image job/);
-  assert.doesNotMatch(second.body.error, /external/);
+  assert.doesNotMatch(second.body.error, /external|another image job/);
   assert.equal(s.b.submitted.length, 1);
-  assert.equal(s.tracker.isGpuReserved(), false, 'a refused request leaves no reservation behind');
+  assert.equal(s.tracker.isGpuReserved(), true, 'a refused request does not release the earlier job\'s hold');
 
   const seen = await s.gpu.summary();
-  assert.equal(seen.state, 'image_unresolved');
-  assert.deepEqual(seen.image.unresolved, [{ promptId: 'p-1', runId: res.body.runId, since: '2026-12-06T18:00:03.000Z', inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' }]);
-  assert.deepEqual([seen.image.reserved, seen.image.active, seen.image.comfy.running.localAI, seen.image.comfy.running.other], [false, false, 1, 0]);
-  assert.deepEqual([seen.wouldRefuseImage.code, seen.wouldRefuseImage.reason], ['GPU_BUSY', REASONS.comfyOwn]);
-
-  // Nothing polls ComfyUI on a timer for it.
-  const asked = s.b.count('/queue');
-  await s.clock.advance(60000, 5000);
-  assert.equal(s.b.count('/queue'), asked);
+  assert.equal(seen.state, 'image_unresolved', 'held by a job nobody is waiting for: not "drawing an image"');
+  assert.deepEqual(seen.image.unresolved, [{ promptId: 'p-1', runId: res.body.runId, since: SINCE, holdsReservation: true, holdUntil: HOLD_UNTIL, inQueue: 'running', recognisedBy: 'prompt_id', ownership: 'tracked' }]);
+  assert.deepEqual([seen.image.reserved, seen.image.active, seen.image.comfy.running.localAI, seen.image.comfy.running.other], [true, false, 1, 0]);
+  assert.deepEqual(seen.wouldRefuseImage, { refuse: true, code: 'GPU_BUSY', reason: REASONS.ownImageHeld, until: null });
+  onlyPromptsPosted(s.b);
 });
 
 test('the recorded prompt id is enough: the queue item need not carry the client id', async t => {
   const s = setup(t);
   await s.timeOut();
   s.b.running = [queueItem('p-1')];
-  assert.equal((await s.generate()).body.error, REASONS.comfyOwn);
+  await s.clock.advance(POLL_MS);
+  assert.equal(s.tracker.isGpuReserved(), true, 'still listed, so still held');
   assert.deepEqual((await s.gpu.summary()).image.unresolved.map(j => [j.promptId, j.recognisedBy, j.ownership]), [['p-1', 'prompt_id', 'tracked']]);
 });
 
-test('the backend finishes after the timeout: the job resolves at the next admission check and the image is admitted', async t => {
+test('the backend finishes after the timeout: the hold ends at the next queue reading, waiting text starts and an image is admitted', async t => {
   const s = setup(t);
   await s.timeOut();
+  const waiting = s.tracker.acquire(MODEL, { timeoutMs: 5000 }); // a chat that arrived during the hold
+  await s.clock.settle();
+  assert.equal(s.tracker.gpuWaiterCount(), 1);
+
   s.b.finish('p-1');
-  // GET /api/gpu does not list a job the queue no longer shows, and changes nothing by reading.
-  const seen = await s.gpu.summary();
-  assert.deepEqual([seen.state, seen.image.unresolved], ['idle', []]);
-  assert.equal(s.jobs().length, 1, 'the route reads; it does not tidy the record');
+  await s.clock.advance(POLL_MS);
+  assert.equal(s.tracker.isGpuReserved(), false, 'ComfyUI no longer lists the prompt');
+  assert.deepEqual(s.jobs(), []);
+  (await waiting)();
+  assert.equal((await s.gpu.summary()).state, 'idle');
+
+  // The queue is not read again for a job that is over.
+  const asked = s.b.count('/queue');
+  await s.clock.advance(60000, 5000);
+  assert.equal(s.b.count('/queue'), asked);
 
   s.b.autoFinish = true;
   const next = await s.generate();
   assert.equal(next.statusCode, 200, JSON.stringify(next.body));
-  assert.deepEqual(s.jobs(), [], 'the admission check saw the queue without it');
   onlyPromptsPosted(s.b);
 });
 
-test('ComfyUI unreadable: no answer is not "finished"; the job stays listed and an image is refused as before', async t => {
+test('ComfyUI unreadable during the hold: no answer is not "finished"; the hold stays, and ends once the queue answers without the prompt', async t => {
   for (const unreadable of [500, netError('ECONNREFUSED'), new Error('Request timed out'), BAD_JSON, { queue_running: 'none' }]) {
-    const s = setup(t);
+    const s = setup(t, { limitMs: LONG_MS });
     await s.timeOut();
+    s.b.running = []; // the job is in fact over, but nobody can see that yet
     s.b.queue = unreadable;
+    await s.clock.advance(3 * POLL_MS);
+    assert.equal(s.tracker.isGpuReserved(), true, `held through ${String(unreadable)}`);
+    await s.textWaits();
     const seen = await s.gpu.summary();
     assert.deepEqual([seen.state, seen.sources.comfy.state, seen.image.comfy], ['unknown', 'failed', null]);
-    assert.deepEqual(seen.image.unresolved.map(j => [j.promptId, j.inQueue, j.ownership]), [['p-1', null, 'tracked']], 'still listed, its place in the queue unknown');
-    const refused = await s.generate();
-    assert.deepEqual([refused.statusCode, refused.body.code], [503, 'GPU_OWNERSHIP_UNCERTAIN']);
-    assert.equal(s.jobs().length, 1, 'an unreadable queue resolves nothing');
+    assert.deepEqual(seen.image.unresolved.map(j => [j.promptId, j.inQueue, j.ownership, j.holdsReservation]), [['p-1', null, 'tracked', true]], 'still listed, its place in the queue unknown');
+    assert.equal((await s.generate()).body.error, REASONS.ownImageHeld);
+
     s.b.queue = null;
-    assert.equal((await s.generate()).body.error, REASONS.comfyOwn);
+    await s.clock.advance(POLL_MS);
+    assert.equal(s.tracker.isGpuReserved(), false);
+    assert.deepEqual(s.jobs(), []);
     onlyPromptsPosted(s.b);
   }
+});
+
+test('the hold is bounded: past the job\'s time limit again text is released; the job stays unresolved and images stay refused', async t => {
+  const s = setup(t);
+  const res = await s.timeOut(); // 18:00:03; ComfyUI never finishes p-1
+  await s.clock.advance(LIMIT_MS - POLL_MS);
+  assert.equal(s.tracker.isGpuReserved(), true, 'one second before the bound');
+  await s.clock.advance(POLL_MS);
+  assert.equal(s.tracker.isGpuReserved(), false, 'chat is not blocked for good');
+  await s.textStarts();
+
+  assert.deepEqual(s.jobs(), [{ promptId: 'p-1', runId: res.body.runId, since: SINCE, holdsReservation: false, holdUntil: null }], 'not over: only no longer holding');
+  const seen = await s.gpu.summary();
+  assert.deepEqual([seen.state, seen.image.reserved, seen.image.unresolved[0].holdsReservation, seen.image.unresolved[0].inQueue], ['image_unresolved', false, false, 'running']);
+  const refused = await s.generate();
+  assert.deepEqual([refused.statusCode, refused.body.code, refused.body.error], [503, 'GPU_BUSY', REASONS.comfyOwn]);
+  assert.equal(s.tracker.isGpuReserved(), false, 'a refused request leaves no reservation behind');
+
+  // Nothing reads ComfyUI on a timer once the hold is over.
+  const asked = s.b.count('/queue');
+  await s.clock.advance(60000, 5000);
+  assert.equal(s.b.count('/queue'), asked);
+
+  // The job ends later: the next admission check sees the queue without it.
+  s.b.finish('p-1');
+  s.b.autoFinish = true;
+  assert.equal((await s.generate()).statusCode, 200);
+  assert.deepEqual(s.jobs(), []);
+  onlyPromptsPosted(s.b);
+});
+
+test('the bound holds when ComfyUI cannot be read at all, and is never longer than 15 minutes', async t => {
+  const s = setup(t, { limitMs: 60 * 60 * 1000 }); // four Best images: a 60 minute limit
+  const pending = s.generate();
+  await s.clock.settle();
+  await s.clock.advance(60 * 60 * 1000, 60000);
+  assert.equal((await pending).body.code, 'COMFY_TIMEOUT');
+  assert.equal(s.jobs()[0].holdUntil, '2026-12-06T19:15:00.000Z');
+  s.b.queue = netError('ECONNREFUSED');
+  await s.clock.advance(15 * 60 * 1000 - POLL_MS);
+  assert.equal(s.tracker.isGpuReserved(), true);
+  await s.clock.advance(POLL_MS);
+  assert.equal(s.tracker.isGpuReserved(), false, 'an unreadable ComfyUI cannot block chat past the bound');
+  assert.equal(s.jobs().length, 1, 'and it resolves nothing');
+  const refused = await s.generate();
+  assert.deepEqual([refused.statusCode, refused.body.code], [503, 'GPU_OWNERSHIP_UNCERTAIN']);
+  onlyPromptsPosted(s.b);
 });
 
 test('after a restart: a prompt under Local AI\'s client id is reported as probably its own; an empty tracker is not an idle GPU', async t => {
@@ -121,7 +183,7 @@ test('after a restart: a prompt under Local AI\'s client id is reported as proba
 
   const seen = await s.gpu.summary();
   assert.equal(seen.state, 'image_unresolved');
-  assert.deepEqual(seen.image.unresolved, [{ promptId: 'before-restart', runId: null, since: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]);
+  assert.deepEqual(seen.image.unresolved, [{ promptId: 'before-restart', runId: null, since: null, holdsReservation: false, holdUntil: null, inQueue: 'running', recognisedBy: 'client_id', ownership: 'client_id_only' }]);
   assert.deepEqual(seen.image.comfy.running, { total: 1, localAI: 1, other: 0 });
 
   // The client id alone is correlation, not proof: the reason says what is known and no more.
@@ -131,6 +193,11 @@ test('after a restart: a prompt under Local AI\'s client id is reported as proba
   assert.match(refused.body.error, /another instance/);
   assert.doesNotMatch(refused.body.error, /external/);
   assert.equal(s.b.submitted.length, 0);
+  // Nothing is held for it: a match by client id proves nothing, so Local AI's text is treated as it is beside any
+  // other client's ComfyUI job (it may start). Only a prompt id this process recorded holds the reservation.
+  assert.equal(s.tracker.isGpuReserved(), false);
+  await s.textStarts();
+  await s.clock.advance(60000, 5000);
   assert.equal(s.tracker.isGpuReserved(), false);
   assert.deepEqual(s.b.posts(), [], 'nothing is sent to stop it');
 
@@ -145,6 +212,8 @@ test('another client\'s prompt in the queue keeps today\'s message, alone or bes
     const refused = await s.generate();
     assert.deepEqual([refused.statusCode, refused.body.code, refused.body.error], [503, 'GPU_BUSY', 'ComfyUI is busy with an external image job.']);
     assert.deepEqual(s.b.posts(), []);
+    assert.equal(s.tracker.isGpuReserved(), false, 'and nothing is held for it, after a restart or at any time');
+    await s.textStarts();
     assert.equal(s.b.running.length, running.length, 'their prompt is untouched');
   }
 });
@@ -166,7 +235,7 @@ test('admission decides about ComfyUI exactly as before, whoever the queued item
   for (const tracked of [false, true]) {
     for (const queue of QUEUES) {
       const s = setup(t);
-      if (tracked) await s.timeOut(); // p-1 is then a prompt id this process recorded
+      if (tracked) { await s.timeOut(); await s.clock.advance(LIMIT_MS); } // p-1 is then a prompt id this process recorded, its hold over
       s.b.queue = queue;
       const answer = await s.check();
       assert.equal(answer.busy ? answer.code : null, before(queue), `${tracked ? 'tracked p-1' : 'nothing tracked'}: ${JSON.stringify(queue)}`);
@@ -178,14 +247,14 @@ test('the record of unresolved jobs is bounded without any admission check: the 
   const s = setup(t);
   s.h.images.ownImageJobs.observeQueue = () => {}; // the admission check's tidying is switched off: only the bound is left
   for (let i = 0; i < 25; i++) {
-    s.b.running = []; // an empty queue, so the next image is admitted and times out in its turn
     await s.timeOut();
+    await s.clock.advance(LIMIT_MS); // its hold runs out with ComfyUI still listing it, so it stays on record
+    s.b.running = []; // then an empty queue, so the next image is admitted and times out in its turn
   }
   assert.equal(s.b.submitted.length, 25);
   assert.deepEqual(s.jobs().map(j => j.promptId), Array.from({ length: 20 }, (_, i) => `p-${i + 6}`));
 
   s.clock.t += 24 * 60 * 60 * 1000 + 1;
-  s.b.running = [];
   await s.timeOut();
   assert.deepEqual(s.jobs().map(j => j.promptId), ['p-26'], 'day-old entries go when the next one is recorded');
 });
@@ -222,6 +291,10 @@ test('exclusive GPU: a timeout still interrupts Local AI\'s one graph and releas
   assert.equal(s.tracker.isGpuReserved(), false);
   assert.equal(s.h.images.isImageActive(), false);
   assert.deepEqual(s.jobs(), [], 'an interrupted job is not left unresolved');
+  await s.textStarts();
+  const asked = s.b.count('/queue');
+  await s.clock.advance(60000, 5000);
+  assert.equal(s.b.count('/queue'), asked, 'and nothing watches the queue for it');
 });
 
 test('a job that finishes in time leaves nothing behind', async t => {
