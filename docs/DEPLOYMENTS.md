@@ -7,7 +7,7 @@ Open **Improve → Deployments** or `/#deployments`. The page adapts the Enginee
 - Only the current appliance's `/healthz` response is connected. `releaseCommit` must be a full 40-character hexadecimal commit SHA.
 - A successful health response reports a deployed revision. It does not prove CI success, merge status, artifact identity, runtime verification, rollback readiness or physical acceptance.
 - Reports expire after 60 seconds. Failed refreshes retain the previous revision as explicitly stale. Leaving the view aborts its read and stops the freshness timer.
-- Workshop OS, Filament Inventory, Print Lab / Pi Hub, FormWorks Utilities and Mermaid / Workflow Tools remain visibly unconnected. No illustrative PRs, SHAs, environments, green counts or historical chat states are presented as current evidence.
+- Workshop OS, Print Lab / Pi Hub, FormWorks Utilities and Mermaid / Workflow Tools remain visibly unconnected. No illustrative PRs, SHAs, environments, green counts or historical chat states are presented as current evidence.
 - Source SHA, merged SHA, artifact digest, rollback evidence and exact workflow/PR/checklist links require future authoritative feed integration. Missing evidence is unknown, not a failed check and not a successful gate.
 - Physical acceptance is a separate Workshop OS gate. This page cannot flash, promote, roll back or control hardware.
 

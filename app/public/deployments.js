@@ -5,7 +5,6 @@ const MAX_AGE_MS = 60000;
 const WORKSTREAMS = [
  ['localai','Local AI','This appliance'],
  ['workshop','Workshop OS','Device environment unknown'],
- ['inventory','Filament Inventory','Environment unknown'],
  ['pihub','Print Lab / Pi Hub','Environment unknown'],
  ['formworks','FormWorks Utilities','Environment unknown'],
  ['workflow','Mermaid / Workflow Tools','Environment unknown']

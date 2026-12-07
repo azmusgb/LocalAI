@@ -29,3 +29,7 @@ test('malformed health and non-exact SHAs stay unknown',()=>{
  assert.equal(sha('A'.repeat(40)),commit);
  assert.equal(gates(records({...health,releaseCommit:'bad'},1000,2000)[0]).find(g=>g[0]==='Deployed')[1],'unknown');
 });
+// The Filament Inventory web app is retired (docs/WORKSHOP-DISPLAY.md): it is not a workstream awaiting a connection.
+test('the retired Filament Inventory app is not listed as a workstream',()=>{
+ assert.deepEqual(records(health,1000,2000).map(r=>r.name),['Local AI','Workshop OS','Print Lab / Pi Hub','FormWorks Utilities','Mermaid / Workflow Tools']);
+});
