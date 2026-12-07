@@ -5,7 +5,9 @@ container `local-ai-appliance` on a Windows host, UI on port 3080. Docs index: `
 
 ## Test
 
-- `npm test`: all `tests/*.test.cjs` (`node --test`). Needs nothing running. Run it before every PR.
+- `npm test`: all `tests/*.test.cjs` (`node --test`). Needs nothing running. Run it before every PR. In a new worktree
+  run `npm ci --ignore-scripts` first: without devDependencies the eslint and stylelint tests are skipped, not passed
+  (a skipped count above 0 is the sign), and CI then fails on what they would have caught.
 - Browser tests need a server. Use a throwaway one on a spare port, wait for it, test, stop it:
   `d=$(mktemp -d); LOCALAI_WORKSHOP_URL=http://127.0.0.1:9 DATA_DIR=$d WORKSPACE_ROOT=$d PORT=3180 node app/server.js > "$d/log" 2>&1 & pid=$!`,
   `until curl -fs http://127.0.0.1:3180/healthz >/dev/null; do sleep 1; done`,
@@ -17,12 +19,15 @@ container `local-ai-appliance` on a Windows host, UI on port 3080. Docs index: `
 
 ## Ship
 
-1. Branch, commit, open a PR. There are no GitHub Actions workflows; **local CI is the gate:**
+1. Branch, commit, open a PR. **Local CI is the gate:**
    `npm run ci -- <PR number>`. It tests
    the PR merged with `main` in a throwaway worktree (unit, contract and browser suites, the browser suites split
    across several workers) and posts a `local-ci` check to the PR. A ci or ship of a tree that already went green
    reuses that result ("(reused)" on the check) instead of testing it again; `--fresh` forces a full run. Merge only on a green `local-ci`. Runs on one machine queue (the PR shows
    "Queued behind PR #N"), so start yours and let it wait; never kill another session's run.
+   GitHub also runs `.github/workflows/ci.yml` on every PR and push to `main` (`portable`, `browser (1)` to `(3)`): the
+   portable part of local CI. GitHub doesn't enforce it and ship doesn't read it, but it is part of the gate: ship only
+   when every check on the exact PR head, local and hosted, is green. See `docs/DEVELOPMENT.md` (CI).
 2. Merge with `npm run ship -- <PR number>` (local CI, then merge, then it moves `release` to the merge commit). The
    host's `LocalAI Safe Deploy` task deploys **`release`**, not `main`, within about 5 minutes and rolls back by itself.
    Never push to `main` or `release` directly; `.githooks/pre-push` refuses it, and a commit on `main` that ship didn't

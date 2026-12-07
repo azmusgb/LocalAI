@@ -31,4 +31,5 @@ docker run --rm -v "${CandidateRoot}:${containerCandidate}:ro" --entrypoint node
 }
 if($LASTEXITCODE -ne 0){throw "SQLite migration, concurrency, API or agent regression failed"}
 
+& (Join-Path $CandidateRoot 'tests/Test-LocalAI-StackEnvExport.ps1')
 & (Join-Path $CandidateRoot 'tests/Test-LocalAI-DeployContracts.ps1')
