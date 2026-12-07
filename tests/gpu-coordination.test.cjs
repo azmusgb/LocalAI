@@ -9,84 +9,9 @@ const path = require('node:path');
 const { Storage } = require('../app/storage');
 const { RunLedger } = require('../app/run-ledger');
 const { unloadResidentModels, createModelUsageTracker } = require('../app/text-context');
-const { createImages } = require('../app/server/images');
-const imageEngines = require('../app/image-engines');
 
-function mockRes() {
-  return {
-    statusCode: 0,
-    body: null,
-    json(code, payload) { this.statusCode = code; this.body = payload; }
-  };
-}
-
-function makeImagesHarness(t, { psModels = [], unloadFailFor = new Set(), psFail = false, tracker, externalBusy = null, exclusiveGpu = true } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-coord-'));
-  const storage = new Storage({ dataDir: dir });
-  const runLedger = new RunLedger({ storage });
-  t.after(() => { storage.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-
-  const ollamaUnloads = [];
-  let comfyPromptCalls = 0;
-  const fetchWithTimeout = async (url, opts = {}) => {
-    if (url.endsWith('/api/ps')) {
-      if (psFail) return { ok: false, status: 503, json: async () => ({}) };
-      return { ok: true, status: 200, json: async () => ({ models: psModels.map(name => ({ name, model: name })) }) };
-    }
-    if (url.endsWith('/api/generate')) {
-      const body = JSON.parse(opts.body || '{}');
-      ollamaUnloads.push(body);
-      if (unloadFailFor.has(body.model)) return { ok: false, status: 500, json: async () => ({}) };
-      return { ok: true, status: 200, json: async () => ({ done: true }) };
-    }
-    if (url.includes('/object_info/CheckpointLoaderSimple')) {
-      return { ok: true, status: 200, json: async () => ({ CheckpointLoaderSimple: { input: { required: { ckpt_name: [['sdxl.safetensors']] } } } }) };
-    }
-    if (url.includes('/object_info/')) {
-      return { ok: true, status: 200, json: async () => ({}) };
-    }
-    if (url.endsWith('/prompt')) {
-      comfyPromptCalls++;
-      const payload = { prompt_id: 'p-1' };
-      return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload };
-    }
-    if (url.includes('/history/p-1')) {
-      const payload = { 'p-1': { status: { status_str: 'success' }, outputs: { '9': { images: [{ filename: 'out.png', subfolder: '', type: 'output' }] } } } };
-      return { ok: true, status: 200, text: async () => JSON.stringify(payload), json: async () => payload };
-    }
-    return { ok: true, status: 200, json: async () => ({}) };
-  };
-
-  const images = createImages({
-    COMFY_URL: 'http://comfy.test',
-    IMAGE_ESTIMATES: {},
-    IMAGE_PROMPT_MODEL: 'qwen3:4b-instruct',
-    MODEL: 'qwen3:4b-instruct-32k',
-    OLLAMA_URL: 'http://ollama.test',
-    URL,
-    buildImageModelCatalog: () => ({ models: [], families: [], defaultCheckpoint: 'sdxl.safetensors' }),
-    cleanRunId: v => (typeof v === 'string' && v ? v : null),
-    comfyOptions: v => (Array.isArray(v) && Array.isArray(v[0]) ? v[0] : []),
-    fetchWithTimeout,
-    getCheckpointNames: async () => ['sdxl.safetensors'],
-    imageEngines,
-    json: (res, code, body) => res.json(code, body),
-    modelFetchWithTimeout: fetchWithTimeout,
-    readBody: async req => req.body,
-    recordActivity: () => {},
-    recordArtifact: () => ({ id: 'art-1' }),
-    runLedger,
-    titleFromText: s => s.slice(0, 50),
-    unloadTextModel: () => {},
-    unloadResidentModels,
-    warmTextModel: () => {},
-    modelUsageTracker: tracker,
-    checkExternalGpuBusy: externalBusy,
-    exclusiveGpu
-  });
-
-  return { images, ollamaUnloads, getComfyCalls: () => comfyPromptCalls };
-}
+// The image area wired to a fixture fetch (shared with the other GPU tests).
+const { makeImagesHarness, mockRes } = require('./gpu-harness.cjs');
 
 test('unloadResidentModels unloads non-default and multiple resident models, skipping active keepModels', async () => {
   const seen = [];
