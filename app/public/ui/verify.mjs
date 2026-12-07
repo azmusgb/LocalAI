@@ -4,8 +4,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
-const dir = process.argv[2] || path.dirname(new URL(import.meta.url).pathname);
+const dir = process.argv[2] || path.dirname(fileURLToPath(import.meta.url));
 const v = JSON.parse(fs.readFileSync(path.join(dir, 'VERSION'), 'utf8'));
 const bad = Object.entries(v.files).filter(([name, sum]) => {
   try { return crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex') !== sum; }
