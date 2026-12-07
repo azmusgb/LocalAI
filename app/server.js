@@ -13,7 +13,7 @@ const MODEL = process.env.MODEL || 'qwen3:4b-instruct-32k';
 const OLLAMA_URL = process.env.OLLAMA_URL || 'http://host.docker.internal:11434';
 const { modelFetch, modelFetchWithTimeout } = require('./model-http');
 const { isAboutLocalAi, aboutApplianceBlock } = require('./about-appliance');
-const { TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_KEEP_ALIVE, ANSWER_RESERVE, fitMessages, warmTextModel, unloadTextModel, unloadResidentModels, createModelUsageTracker, parseResidentModels } = require('./text-context');
+const { TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, LARGE_ANSWER_RESERVE, MISSION_NUM_CTX, MISSION_ANSWER_RESERVE, TEXT_KEEP_ALIVE, ANSWER_RESERVE, fitMessages, warmTextModel, unloadTextModel, unloadResidentModels, createModelUsageTracker } = require('./text-context');
 const modelUsageTracker = createModelUsageTracker();
 // Deployment assertion, NOT inferred from residency. Leave off when Mac, proxy, CLI or other clients can bypass LocalAI.
 const exclusiveGpu = process.env.LOCALAI_GPU_EXCLUSIVE === 'on';
@@ -444,50 +444,12 @@ const { apiNavOpen, apiNavOpens, apiNavOpensClear } = require('./server/nav').cr
 const { accessAddresses, apiAccess, apiPush, apiReleases, recordReleaseHistory } = require('./server/push').createPush({ APP_VERSION, json, notifier, nowIso, pushLib, readBody, release, resolveDeployFailures, storage, storageError });
 const { apiBrowserFetch, apiComputerBatch, apiHttpCheck, apiRepoInspect, apiWorkbenchCommand, apiWorkbenchDiff, apiWorkbenchRead, apiWorkbenchSearch, apiWorkbenchTree, apiWorkbenchWrite, childEnv, safeWorkspacePath, simpleDiff, workspaceRel } = require('./server/workbench').createWorkbench({ URL, WORKSPACE_ROOT, fetchWithTimeout, fs, json, path, readBody, recordActivity, requireFeature, spawn, storageError });
 const { apiConversationDelete, apiConversationSave, apiConversations, apiKnowledge, apiKnowledgeDelete, apiKnowledgeImport, apiKnowledgeSearch, apiMemory, apiMemoryAdd, apiMemoryDelete, apiMemoryUpdate, apiProjectIntelligence, apiProjects, apiProjectsCreate, apiProjectsUpdate, knowledgeScore, knowledgeStore, projectStore } = require('./server/projects').createProjects({ CONVERSATIONS_STORE, KNOWLEDGE_STORE, MEMORY_STORE, PROJECTS_STORE, json, makeId, normalizeTitle, nowIso, objectStore, readBody, recordActivity, requireFeature, saveStore, storage, storageError });
-let isImageActive = () => false;
-async function checkExternalGpuBusy() {
-  if (COMFY_URL && !isImageActive()) {
-    try {
-      const qRes = await fetchWithTimeout(`${COMFY_URL}/queue`, {}, 2000);
-      if (qRes.ok) {
-        const q = await qRes.json();
-        if (!Array.isArray(q?.queue_running) || !Array.isArray(q?.queue_pending)) return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'ComfyUI queue response is malformed.' };
-        const queued = q.queue_running.length + q.queue_pending.length;
-        if (queued > 0) return { busy: true, code: 'GPU_BUSY', reason: 'ComfyUI is busy with an external image job.' };
-      } else return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'ComfyUI queue is unavailable.' };
-    } catch { return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: 'ComfyUI queue is unavailable.' }; }
-  }
-  try {
-    const psRes = await fetchWithTimeout(`${OLLAMA_URL}/api/ps`, {}, 2000);
-    if (!psRes.ok) {
-      return { busy: true, code: 'GPU_UNLOAD_FAILED', reason: `Could not verify resident Ollama models before image generation (HTTP ${psRes.status}).` };
-    }
-    const resident = parseResidentModels(await psRes.json());
-    // Historical local use is not ownership: another client may be using the same model.
-    const unknown = exclusiveGpu ? [] : resident;
-    if (unknown.length > 0) {
-      return {
-        busy: true,
-        code: 'GPU_OWNERSHIP_UNCERTAIN',
-        reason: `Ollama has resident model(s) (${unknown.join(', ')}) whose external ownership is uncertain; deferring unload to avoid interrupting external inference.`
-      };
-    }
-  } catch (e) {
-    // Only unreachable network/connection errors or disabled-port sentinels mean Ollama is down; HTTP errors and timeouts fail closed.
-    const codes = [e?.code, e?.cause?.code, ...(Array.isArray(e?.cause?.errors) ? e.cause.errors.map(x => x?.code) : [])].filter(Boolean);
-    const UNREACHABLE = new Set(['ECONNREFUSED']);
-    const unreachable = codes.some(c => UNREACHABLE.has(c)) || /\bbad port\b/i.test(String(e?.cause?.message || ''));
-    if (!unreachable) {
-      return { busy: true, code: 'GPU_OWNERSHIP_UNCERTAIN', reason: `Could not confirm Ollama GPU ownership (${e?.message || codes[0] || 'error'}); deferring unload.` };
-    }
-    // No answering endpoint: never send unload requests. This is not proof of exclusive GPU ownership.
-    return { busy: false, ollamaUnavailable: true };
-  }
-  return { busy: false };
-}
+// Image admission's look at ComfyUI and Ollama, and GET /api/gpu (app/gpu.js). The image area is created just below and
+// read through imageApi when a request arrives.
+const gpu = require('./gpu');
+const checkExternalGpuBusy = gpu.createExternalGpuCheck({ comfyUrl: COMFY_URL, ollamaUrl: OLLAMA_URL, fetchWithTimeout, exclusiveGpu, isImageActive: () => imageApi.isImageActive(), ownImageJobs: () => imageApi.ownImageJobs });
 const imageApi = require('./server/images').createImages({ COMFY_URL, IMAGE_ESTIMATES, IMAGE_PROMPT_MODEL, MODEL, OLLAMA_URL, URL, buildImageModelCatalog, cleanRunId, comfyOptions, fetchWithTimeout, getCheckpointNames, imageEngines, json, modelFetchWithTimeout, readBody, recordActivity, recordArtifact, runLedger, titleFromText, unloadTextModel, unloadResidentModels, warmTextModel, modelUsageTracker, checkExternalGpuBusy, exclusiveGpu });
 const { apiCheckpoints, apiGenerateImage, apiImageModels, apiImageView, getImageModelLists, warmText } = imageApi;
-isImageActive = imageApi.isImageActive;
 const atlas = require('./server/atlas').createAtlas({ json, readBody, fetchWithTimeout, systemsCache: path.join(DATA_DIR, 'atlas-systems.json') });
 const { apiAtlas } = atlas;
 // Step 10: snapshot each live release's commit, from Pi Hub's release records (app/atlas-releases.js).
@@ -498,7 +460,9 @@ const watchRead = () => ({ ...watchdog.summary(), display: storage.readSetting('
 const contract = require('./server/contract').createContract({ getStatus: getStatusAndRecordTransition, gridcraftHealthRead, artcraftStatusRead, workshopStatusRead, watchRead, ollamaUrl: OLLAMA_URL, fetchWithTimeout, defaultModel: MODEL, protectedModels, pullsList: () => modelPulls.list(), routingRead });
 // Takes changeStore, duplicateHtmlIds, duplicateTopLevelFunctions, generatePatchPlan, publicChange, runImproveReconcile, runProcess, saveChanges from changes.js, which takes names from it in turn: looked up when called (never at load).
 const { apiIssuePrepareChange, apiIssueUpdate, apiIssues, apiIssuesScan, apiQuality, apiQualityClientEvent, apiQualityScan, issueSchedulerTick, issueStore, saveIssues } = require('./server/quality').createQuality({ APP_DIR, PUBLIC_DIR, SELF_APP_ROOT, addNotification, changeStore: (...a) => changeStore(...a), duplicateHtmlIds: (...a) => duplicateHtmlIds(...a), duplicateTopLevelFunctions: (...a) => duplicateTopLevelFunctions(...a), featureAtLeast, fs, generatePatchPlan: (...a) => generatePatchPlan(...a), getStatusAndRecordTransition, json, makeId, nowIso, objectStore, path, prependRecord, publicChange: (...a) => publicChange(...a), readBody, recordActivity, requireFeature, runImproveReconcile: (...a) => runImproveReconcile(...a), runProcess: (...a) => runProcess(...a), saveChanges: (...a) => saveChanges(...a), saveStore, storageError });
-const { busyNow, missionModelQueue, apiAgentCatalog, apiAgentDispatch, apiAgentMission, apiAgentMissionEvents, apiAgentMissionStart, apiAgentMissions, apiAgentModels, apiAgentPlan, apiAgentRun, apiAgents, apiBusy, apiSpecialistRun, runEngineeringPlannerModel, runLocalModel, startMissionRun } = require('./server/agents').createAgents({ APPROVALS_STORE, APP_DIR, COMFY_URL, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage: (...a) => modelUsageTracker.acquire(...a), modelUsageTracker, internalImageActive: () => isImageActive() });
+const { busyNow, missionModelQueue, apiAgentCatalog, apiAgentDispatch, apiAgentMission, apiAgentMissionEvents, apiAgentMissionStart, apiAgentMissions, apiAgentModels, apiAgentPlan, apiAgentRun, apiAgents, apiBusy, apiSpecialistRun, runEngineeringPlannerModel, runLocalModel, startMissionRun } = require('./server/agents').createAgents({ APPROVALS_STORE, APP_DIR, COMFY_URL, DATA_DIR, ENGINEERING_MODEL_TIMEOUT_MS, LARGE_ANSWER_RESERVE, MISSION_ANSWER_RESERVE, MISSION_EVIDENCE_TOKENS, MISSION_MODEL_CONCURRENCY, MISSION_NUM_CTX, MISSION_TIMEOUT_MS, MODEL, OLLAMA_URL, RUNS_STORE, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, TEXT_NUM_CTX_LARGE, URL, activeRunControllers, coordinator, addNotification, agentRunStore, approvalStore, busy, fetchWithTimeout, fitMessages, inFlight, json, knowledgeScore, knowledgeStore, makeId, modelFetchWithTimeout, nowIso, plainText, readBody, recordActivity, requireFeature, researchStore, runLedger, saveStore, searxSearch, storage, storageError, titleFromText, trackModelUsage: (...a) => modelUsageTracker.acquire(...a), modelUsageTracker, internalImageActive: () => imageApi.isImageActive() });
+// GET /api/gpu: what holds the GPU now and whether an image could start (read-only; app/gpu.js).
+const gpuStatus = gpu.createGpuStatus({ ollamaUrl: OLLAMA_URL, comfyUrl: COMFY_URL, fetchWithTimeout, tracker: modelUsageTracker, exclusiveGpu, keepAlive: TEXT_KEEP_ALIVE, missionQueue: () => missionModelQueue, images: () => imageApi, json });
 // GET /api/world: Agent World's summary of the models, the printer, Spreadsheets and the Workshop display (app/world.js).
 const world = require('./world').createWorld({
   ollamaUrl: OLLAMA_URL, fetchImpl: fetchWithTimeout, modelQueue: () => missionModelQueue, busy: busyNow, printer: workshopPrinter, printerRecord: () => piHub.printer(),
@@ -537,6 +501,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/signin/report/clear') { signIn.clear(); return json(res, 200, { ok: true }); }
     if (req.method === 'GET' && p === '/healthz') return json(res, 200, { status: 'ok', appliance: 'Local AI', version: APP_VERSION, releaseCommit: release?.commit || null, storage: { engine: 'sqlite', schemaVersion: 1 }, addresses: accessAddresses() });
     if (req.method === 'GET' && p === '/api/busy') return await apiBusy(req, res, urlObj);
+    if (req.method === 'GET' && p === '/api/gpu') return await gpuStatus.api(req, res);
     if (req.method === 'GET' && p === '/api/world') return await world.api(req, res);
     if ((req.method === 'GET' || req.method === 'PUT') && p === '/api/nav/pins') return await apiNavPins(req, res);
     if (req.method === 'GET' && p === '/api/journal') return await apiJournal(req, res, urlObj);

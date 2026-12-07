@@ -6,7 +6,7 @@
 // default); `unknown` is a source that was not read (nothing set up to read). The reads reuse what the Services and
 // Models pages already call (getStatusAndRecordTransition, the bridge probes, loadOllamaModelRuntime's two Ollama reads);
 // they add no new probe. Contract: atlas/contracts.json, consumer `pi-hub`.
-const { installedList, loadedList, readJson } = require('../model-runtime');
+const { installedList, residentList, readJson } = require('../model-runtime');
 
 // Per-source deadlines, none longer than the page read's own (Ollama 5 s, GridCraft 4 s, ArtCraft 20 s -> 5 s here,
 // Workshop display 3 s plus its camera check). The status read waits on probes that each end within 5 s.
@@ -84,7 +84,7 @@ function createContract({ now = () => new Date(), getStatus, gridcraftHealthRead
     const root = String(ollamaUrl || '').replace(/\/$/, '');
     const m = await merge({
       installed: async ms => installedList(await readJson(fetchWithTimeout, `${root}/api/tags`, ms)),
-      loaded: async ms => loadedList(await readJson(fetchWithTimeout, `${root}/api/ps`, ms)),
+      loaded: async ms => residentList(await readJson(fetchWithTimeout, `${root}/api/ps`, ms)),
       pulls: () => pullsList(),
       routing: () => routingRead()
     });

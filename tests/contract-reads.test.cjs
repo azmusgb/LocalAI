@@ -136,6 +136,18 @@ test('models: an Ollama HTTP error or a malformed body is failed, not an empty l
   assert.equal(r.loaded, null);
 });
 
+test('models: an /api/ps reply that parses but is not a model list is failed, not "nothing loaded"', async () => {
+  for (const ps of [{}, { models: null }, { models: [{ size: 1 }] }]) {
+    const r = await make({ ollama: { '/api/ps': ps } }).models();
+    assert.equal(r.sources.loaded.state, 'failed', JSON.stringify(ps));
+    assert.match(r.sources.loaded.error, /Malformed Ollama \/api\/ps/);
+    assert.deepEqual([r.loaded, r.defaultLoaded], [null, null]);
+    assert.equal(r.sources.installed.state, 'ok');
+  }
+  const none = await make({ ollama: { '/api/ps': { models: [] } } }).models();
+  assert.deepEqual([none.sources.loaded.state, none.loaded, none.defaultLoaded], ['ok', [], false]);
+});
+
 test('models: every source down, and Ollama timing out', async () => {
   const r = await make({ ollama: { '/api/tags': new Error('fetch failed'), '/api/ps': new Error('fetch failed') }, stubs: { pullsList: boom('x'), routingRead: boom('y') } }).models();
   assertShape(r, MODEL_SOURCES);

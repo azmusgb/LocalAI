@@ -183,3 +183,25 @@ test('malformed telemetry is unavailable and historical local use does not estab
   assert.deepEqual(shared.ollama.unknownOwnershipModels, ['same']);
   assert.equal(shared.overallState, 'resident_activity_unknown');
 });
+
+test('an unreadable or malformed Ollama inventory is unknown (null), never an empty list of resident models', () => {
+  for (const input of [{ ollamaError: 'HTTP 503' }, { ollamaError: 'Request timed out' }, { ollamaPs: {} }, { ollamaPs: { models: [{ name: '' }] } }, { ollamaPs: null }]) {
+    const ext = summarizeExternal({ ...input, comfyQueue: { queue_running: [], queue_pending: [] }, internalImageActive: false });
+    assert.equal(ext.ollama.state, 'unavailable', JSON.stringify(input));
+    assert.equal(ext.ollama.residentModels, null);
+    assert.equal(ext.ollama.unknownOwnershipModels, null);
+    assert.equal(ext.ollama.verifiedActive, false);
+    assert.equal(ext.overallState, 'telemetry_unavailable', 'an idle ComfyUI does not make an unread Ollama idle');
+  }
+  // What Local AI itself is running is still known when Ollama cannot be read.
+  const own = summarizeExternal({ ollamaError: 'HTTP 503', internalActiveModels: ['qwen3:4b'] });
+  assert.deepEqual([own.ollama.residentModels, own.ollama.internalActiveModels, own.overallState], [null, ['qwen3:4b'], 'confirmed_internal_activity']);
+});
+
+test('an unreadable or malformed ComfyUI queue has no job counts, and is never idle', () => {
+  for (const input of [{ comfyError: 'HTTP 500' }, { comfyQueue: {} }, { comfyQueue: { queue_running: [] } }, { comfyQueue: null }]) {
+    const ext = summarizeExternal({ ...input, ollamaPs: { models: [] }, internalImageActive: false });
+    assert.deepEqual(ext.comfy, { state: 'unavailable', runningCount: null, pendingCount: null, verifiedActive: false }, JSON.stringify(input));
+    assert.equal(ext.overallState, 'telemetry_unavailable', 'an empty Ollama does not make an unread ComfyUI idle');
+  }
+});
