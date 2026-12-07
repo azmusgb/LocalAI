@@ -57,7 +57,7 @@ test('timeout on a shared GPU: the prompt id is kept as an unresolved own job an
   const seen = await s.gpu.summary();
   assert.equal(seen.state, 'image_unresolved');
   assert.deepEqual(seen.image.unresolved, [{ promptId: 'p-1', runId: res.body.runId, since: '2026-12-06T18:00:03.000Z', holdsReservation: true, holdUntil: '2026-12-06T18:00:06.000Z', inQueue: 'running', recognisedBy: 'prompt_id' }]);
-  assert.deepEqual([seen.image.reserved, seen.image.comfy.running.localAI, seen.image.comfy.running.other], [true, 1, 0]);
+  assert.deepEqual([seen.image.reserved, seen.image.active, seen.image.comfy.running.localAI, seen.image.comfy.running.other], [true, false, 1, 0], 'reserved, but no request is waiting for it');
   assert.deepEqual([seen.wouldRefuseImage.code, seen.wouldRefuseImage.reason], ['GPU_BUSY', REASONS.ownImageHeld]);
 });
 

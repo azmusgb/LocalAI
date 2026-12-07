@@ -233,13 +233,13 @@ function createGpuStatus({ ollamaUrl, comfyUrl, fetchWithTimeout, tracker, exclu
     return {
       as_of: iso(),
       state: gpuState({
-        sourcesOk: ollama.state === 'ok' && comfy.state === 'ok', imageActive, unresolved: unresolved.length, activeCount,
+        sourcesOk: ollama.state === 'ok' && comfy.state === 'ok', imageActive: own.active || imageActive, unresolved: unresolved.length, activeCount,
         comfyOther: queue ? queue.running.other + queue.pending.other : 0, resident: resident ? resident.length : 0
       }),
       sources: { ollama: source(ollama), comfy: source(comfy), vram: source(vram) },
       policy: { exclusive: exclusiveGpu === true, keepAlive },
       text: { active: activeModels, activeCount, resident },
-      image: { reserved, active: imageActive, waiters: tracker.gpuWaiterCount(), unresolved, comfy: queue },
+      image: { reserved, active: own.active, waiters: tracker.gpuWaiterCount(), unresolved, comfy: queue },
       missions,
       vram: vram.vram,
       wouldRefuseImage: imageAdmission({
