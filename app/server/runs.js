@@ -5,6 +5,8 @@
 // what this code uses from the rest of the server.
 const { stickyPrivate } = require('../model-router');
 const { wrappedQuestion } = require('../prompt-title');
+const { normalizedExecutionStatus } = require('../change-lifecycle');
+const { ACTIVE_STATUSES, allowedRunActions } = require('../run-ledger');
 function createRuns(ctx) {
   const { AUTOMATION_RUNS_STORE, MODEL, RUNS_STORE, WORK_CHIPS, activeRunControllers, agentRunStore, answerFeedback, approvalStore, automationRunStore, changeStore, cleanRunId, effectiveEngineeringRuns, fetchWithTimeout, gridcraftRuns, json, keptMarker, listenPort, needsYou, nowIso, projectStore, readBody, recordActivity, runCard, runLedger, sanitizeMessages, saveStore, seenRuns, storageError, titleFromText, withSeen, workKind } = ctx;
   function createChatExecution(body,streaming){
@@ -21,15 +23,6 @@ function createRuns(ctx) {
     // A failed project read files nothing; the chat itself still runs (and says the notes couldn't be read).
     let projectId;try{projectId=typeof body?.projectId==='string'&&cleanRunId(body.projectId)&&projectStore().some(p=>p.id===body.projectId)?body.projectId:undefined}catch{projectId=undefined}
     return runLedger.create({type:body?.webSearch===true?'research':'chat',title:label||titleFromText(wrappedQuestion(prompt)||prompt,body?.webSearch===true?'Research':'Chat'),input:{prompt:prompt.slice(0,4000),model,webSearch:body?.webSearch===true,messageCount:messages.length},cancellable:streaming===true,threadId:body?.threadId,projectId,retryRequest:{path:'/api/chat',body:retryBody},meta:{streaming:streaming===true,...(label?{label}:{}),...(body?.voice===true||body?.voiceRun===true?{voice:true}:{})}});
-  }
-  function normalizedExecutionStatus(value){
-    const s=String(value||'').toLowerCase();
-    if(['complete','completed','applied','success','succeeded'].includes(s))return 'completed';
-    if(['error','failed','needs_attention','validation_failed','patch_failed','deploy_failed','rejected'].includes(s))return 'failed';
-    if(['cancelled','canceled'].includes(s))return 'cancelled';
-    if(s==='awaiting_approval')return 'awaiting_approval';
-    if(['running','approved','apply_requested','staged'].includes(s))return 'running';
-    return 'queued';
   }
   function executionProgress(status,steps=[]){
     if(status==='completed')return 100;if(status==='failed'||status==='cancelled')return 0;if(status==='awaiting_approval')return 65;
@@ -200,10 +193,10 @@ function createRuns(ctx) {
   // so the card never shows an unknown rating as none.
   const feedbackFor=r=>{try{return answerFeedback.get(r.id)}catch{return {unread:true}}};
   async function apiRuns(req,res,urlObj){
-    try{const id=String(urlObj.searchParams.get('id')||'');const pid=String(urlObj.searchParams.get('projectId')||''),tid=String(urlObj.searchParams.get('threadId')||''),threads=urlObj.searchParams.get('threads')==='1';const kind=String(urlObj.searchParams.get('kind')||'');if(kind&&kind!=='all'&&kind!=='needs'&&!WORK_CHIPS.includes(kind))return json(res,400,{error:'Unknown kind'});const beforeId=String(urlObj.searchParams.get('before')||'');let before=null;if(beforeId){if(!cleanRunId(beforeId))return json(res,400,{error:'Invalid run id'});const ref=runLedger.get(beforeId)||legacyUnifiedRuns().find(x=>x.id===beforeId);if(!ref)return json(res,404,{error:'Run not found'});before={createdAt:ref.createdAt,id:ref.id}}const seen=withSeen(seenRuns());let items=kind==='needs'?needsThreads(before):unifiedRunItems(urlObj.searchParams.get('limit')||120,{projectId:pid,threadId:tid,threads,before,kind:threads&&kind!=='all'?kind:''}).map(seen);const pending=approvalStore().filter(a=>a.status==='pending'),changes=changeStore();const cardOpts={approvalFor:r=>r.meta?.changeId&&pending.find(a=>a.meta?.changeId===r.meta.changeId)||null,changeFor:cid=>changes.find(c=>c.id===cid)||null,feedbackFor},mark=keptMarker();if(id){const item=items.find(x=>x.id===id)||runLedger.get(id)||(id.startsWith('legacy-')?legacyUnifiedRuns().find(x=>x.id===id):null);if(!item)return json(res,404,{error:'Run not found'});return json(res,200,{item:{...mark(seen(item)),card:runCard(item,cardOpts)}})}const status=String(urlObj.searchParams.get('status')||''),type=String(urlObj.searchParams.get('type')||'');if(status)items=items.filter(x=>x.status===status);if(type)items=items.filter(x=>x.type===type);items=items.map(x=>({...mark(x),card:runCard(x,cardOpts)}));json(res,200,{items,summary:{total:items.length,active:items.filter(x=>['queued','running','streaming','awaiting_approval'].includes(x.status)).length,failed:items.filter(x=>x.status==='failed').length,awaitingApproval:items.filter(x=>x.status==='awaiting_approval').length}})}catch(e){storageError(res,e,500)}
+    try{const id=String(urlObj.searchParams.get('id')||'');const pid=String(urlObj.searchParams.get('projectId')||''),tid=String(urlObj.searchParams.get('threadId')||''),threads=urlObj.searchParams.get('threads')==='1';const kind=String(urlObj.searchParams.get('kind')||'');if(kind&&kind!=='all'&&kind!=='needs'&&!WORK_CHIPS.includes(kind))return json(res,400,{error:'Unknown kind'});const beforeId=String(urlObj.searchParams.get('before')||'');let before=null;if(beforeId){if(!cleanRunId(beforeId))return json(res,400,{error:'Invalid run id'});const ref=runLedger.get(beforeId)||legacyUnifiedRuns().find(x=>x.id===beforeId);if(!ref)return json(res,404,{error:'Run not found'});before={createdAt:ref.createdAt,id:ref.id}}const seen=withSeen(seenRuns());let items=kind==='needs'?needsThreads(before):unifiedRunItems(urlObj.searchParams.get('limit')||120,{projectId:pid,threadId:tid,threads,before,kind:threads&&kind!=='all'?kind:''}).map(seen);const pending=approvalStore().filter(a=>a.status==='pending'),changes=changeStore();const cardOpts={approvalFor:r=>r.meta?.changeId&&pending.find(a=>a.meta?.changeId===r.meta.changeId)||null,changeFor:cid=>changes.find(c=>c.id===cid)||null,feedbackFor},mark=keptMarker();if(id){const item=items.find(x=>x.id===id)||runLedger.get(id)||(id.startsWith('legacy-')?legacyUnifiedRuns().find(x=>x.id===id):null);if(!item)return json(res,404,{error:'Run not found'});return json(res,200,{item:{...mark(seen(item)),allowedActions:item.allowedActions||allowedRunActions(item),card:runCard(item,cardOpts)}})}const status=String(urlObj.searchParams.get('status')||''),type=String(urlObj.searchParams.get('type')||'');if(status)items=items.filter(x=>x.status===status);if(type)items=items.filter(x=>x.type===type);items=items.map(x=>({...mark(x),allowedActions:x.allowedActions||allowedRunActions(x),card:runCard(x,cardOpts)}));json(res,200,{items,summary:{total:items.length,active:items.filter(x=>ACTIVE_STATUSES.includes(x.status)).length,failed:items.filter(x=>x.status==='failed').length,awaitingApproval:items.filter(x=>x.status==='awaiting_approval').length}})}catch(e){storageError(res,e,500)}
   }
   async function apiRunCancel(req,res){
-    try{const b=await readBody(req),id=String(b.id||''),run=runLedger.get(id);if(!run)return json(res,404,{error:'Run not found or is managed by a legacy executor'});if(!run.cancellable)return json(res,409,{error:'This run is not cancellable'});if(!['queued','running','streaming','awaiting_approval'].includes(run.status))return json(res,409,{error:`Run cannot be cancelled from status ${run.status}`});runLedger.cancel(id,'Cancelled by user');const controller=activeRunControllers.get(id);if(controller&&!controller.signal.aborted)controller.abort();recordActivity('run','Run cancelled',run.title,{runId:id,type:run.type});json(res,200,{item:runLedger.get(id)})}catch(e){storageError(res,e,400)}
+    try{const b=await readBody(req),id=String(b.id||''),run=runLedger.get(id);if(!run)return json(res,404,{error:'Run not found or is managed by a legacy executor'});if(!run.cancellable)return json(res,409,{error:'This run is not cancellable',code:'INVALID_TRANSITION',currentStatus:run.status,allowedActions:allowedRunActions(run)});if(!ACTIVE_STATUSES.includes(run.status))return json(res,409,{error:`Run cannot be cancelled from status ${run.status}`,code:'INVALID_TRANSITION',currentStatus:run.status,allowedActions:allowedRunActions(run)});runLedger.cancel(id,'Cancelled by user');const controller=activeRunControllers.get(id);if(controller&&!controller.signal.aborted)controller.abort();recordActivity('run','Run cancelled',run.title,{runId:id,type:run.type});json(res,200,{item:runLedger.get(id)})}catch(e){storageError(res,e,400)}
   }
   async function apiRunUpdate(req, res) {
     try {
@@ -229,7 +222,15 @@ function createRuns(ctx) {
       const b = await readBody(req);
       const id = String(b.id || '');
       const replay = retryRequestForRunId(id);
-      if (!replay) return json(res, 409, { error: 'This run does not support retry' });
+      if (!replay) {
+        const current = runLedger.get(id) || (id.startsWith('legacy-') ? legacyUnifiedRuns().find(x => x.id === id) : null);
+        return json(res, 409, {
+          error: 'This run does not support retry',
+          code: 'INVALID_TRANSITION',
+          currentStatus: current?.status || null,
+          allowedActions: current ? (current.allowedActions || allowedRunActions(current)) : []
+        });
+      }
       const allowed = new Set(['/api/chat','/api/images/generate','/api/agents/run','/api/automations/run','/api/journal/ask']);
       if (!allowed.has(replay.path)) return json(res, 409, { error: 'Retry target is not allowed' });
 

@@ -486,6 +486,19 @@ await check('axe: Work passes color-contrast and target-size at 390x844', async 
   await page.context().close();
 });
 
+await check('search empty state offers Clear search and restores rows', async () => {
+  const page = await open(phone, '#work', async () => mixed());
+  await page.waitForSelector('#work .run-card', T);
+  await page.locator('#workSearch').fill('zzzz-not-found');
+  const clearBtn = page.locator('#workClearSearch');
+  await clearBtn.waitFor(T);
+  await clearBtn.click();
+  await page.waitForSelector('#work .run-card', T);
+  assert.equal(await page.locator('#workSearch').inputValue(), '');
+  assert.equal(await rows(page).count(), 7);
+  await page.context().close();
+});
+
 await browser.close();
 if (failures.length) { console.error('\n' + failures.length + ' failing:\n' + failures.join('\n')); process.exit(1); }
 console.log('\nAll Work UI checks passed');

@@ -423,6 +423,25 @@ await check('no colour-contrast or touch-target problems on Backlog, Signals, In
   assert.deepEqual(problems, []);
 });
 
+await check('In progress item sheet shows the 4-stage pipeline stepper and inline failure diagnosis', async () => {
+  await page.route('**/api/changes?id=chg-3', r => r.fulfill({ json: { item: { id: 'chg-3', status: 'patch_failed', patchError: 'Syntax: target line missing in ui.js', files: [] } } }));
+  await page.evaluate(() => window.showView('inProgress'));
+  await page.waitForSelector('#inProgress.active [data-item-id="idea-failed"]');
+  await page.locator('#inProgressList [data-item-id="idea-failed"] .improve-row__open').click();
+  const sheet = page.locator('#improveItemSheet');
+  await sheet.waitFor({ state: 'visible' });
+  const steps = await sheet.locator('.improve-step').evaluateAll(els => els.map(e => [e.textContent, e.className]));
+  assert.equal(steps.length, 4);
+  assert.match(steps[0][1], /is-done/);
+  assert.match(steps[1][1], /is-bad/);
+  await sheet.locator('.improve-diag', { hasText: 'Syntax: target line missing in ui.js' }).waitFor({ timeout: 4000 });
+  await addAxe(page, axePath);
+  const v = await page.evaluate(() => window.axe.run(document.getElementById('improveItemSheet'), { runOnly: { type: 'rule', values: ['color-contrast', 'target-size'] } }).then(r => r.violations.map(x => x.id)));
+  assert.deepEqual(v, []);
+  await sheet.evaluate(d => d.close());
+  await page.unroute('**/api/changes?id=chg-3');
+});
+
 await check('no script errors', async () => assert.deepEqual(errors, []));
 
 await page.unrouteAll({ behavior: 'ignoreErrors' });

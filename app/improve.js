@@ -6,9 +6,10 @@
 
 const crypto = require('node:crypto');
 const { defuse } = require('./untrusted');
+const { LIVE_CHANGE_STATES } = require('./change-lifecycle');
 
 // A change in one of these states is still being worked on, so its item is In progress.
-const LIVE_CHANGE = ['planned', 'patch_failed', 'validation_failed', 'staged', 'awaiting_approval', 'approved', 'apply_requested'];
+const LIVE_CHANGE = LIVE_CHANGE_STATES;
 const HAND_TO_CLAUDE_BOOST = 30;
 const HANDED_NOTE = 'Handed to Claude';
 
