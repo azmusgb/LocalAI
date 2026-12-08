@@ -47,6 +47,47 @@ await check('a place that cannot be found shows the reason and keeps the old hom
   assert.match(await page.locator('.voice-home-pref').innerText(), /Home location: Phoenix/);
 });
 
+// LA-06: a read that failed is its own state, never "Not set", and it is read again on the next page change.
+{
+  const ctx = await browser.newContext({ viewport: { width: 1000, height: 800 }, serviceWorkers: 'block' });
+  const p = await ctx.newPage();
+  let answer = 'error', gets = 0;
+  await p.route('**/api/voice/home', route => {
+    gets++;
+    if (answer === 'error') return route.fulfill({ status: 500, json: { error: 'storage is busy' } });
+    if (answer === 'down') return route.abort();
+    return route.fulfill({ json: answer });
+  });
+  const label = () => p.locator('[data-voice-home-label]').innerText();
+  const openSettings = async () => { await p.evaluate(() => window.LocalAIRouter.open('home')); await p.evaluate(() => window.LocalAIRouter.open('settings')); await p.waitForSelector('#settings.active .voice-home-pref'); };
+  await p.goto(base, { waitUntil: 'load' });
+  await p.waitForFunction(() => typeof window.showView === 'function' && window.LocalAIRouter);
+  await openSettings();
+  await check('a home location that could not be read (HTTP 500) says so, not "Not set"', async () => {
+    await p.waitForFunction(() => /Home location: Couldn't read it/.test(document.querySelector('.voice-home-pref')?.textContent || ''), null, { timeout: 5000 });
+    assert.doesNotMatch(await label(), /Not set/);
+  });
+  await check('no answer at all says the same', async () => {
+    answer = 'down';
+    await openSettings();
+    await p.waitForTimeout(300);
+    assert.match(await label(), /Home location: Couldn't read it/);
+  });
+  await check('the next time Settings opens it is read again', async () => {
+    answer = { place: 'Tucson', lat: 32.2, lon: -110.9, timeZone: 'America/Phoenix' };
+    await openSettings();
+    await p.waitForFunction(() => /Home location: Tucson/.test(document.querySelector('.voice-home-pref')?.textContent || ''), null, { timeout: 5000 });
+  });
+  await check('once read, opening Settings does not read it again', async () => {
+    const before = gets;
+    await openSettings();
+    await p.waitForTimeout(300);
+    assert.equal(gets, before);
+    assert.match(await label(), /Home location: Tucson/);
+  });
+  await ctx.close();
+}
+
 await browser.close();
 if (failures.length) { console.error('\nVoice home failures:\n' + failures.map(x => ' - ' + x).join('\n')); process.exit(1); }
 console.log('\nAll voice home checks passed.');

@@ -14,16 +14,23 @@ test('the kit copy in app/public/ui is untouched', () => {
   assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
-// Local AI's own stylesheet still names its colours --ds-* (they become the kit's names section by section, L4 to L9):
-// they carry the kit's dark values, and this test keeps them equal to the synced copy.
-test('the design tokens carry the kit\'s dark colours', () => {
-  const kit = JSON.parse(read('ui/tokens.json')).color;
-  const css = read('app.css').replace(/\s+/g, '');
-  for (const [ds, ui] of [['bg', 'bg'], ['surface', 'surface'], ['surface-2', 'surface2'], ['line', 'line'], ['line-2', 'line2'],
-    ['line-input', 'fieldLine'], ['text', 'text'], ['muted', 'muted'], ['accent', 'accent'], ['accent-text', 'accentText'],
-    ['accent-ink', 'onAccent'], ['accent-soft', 'accentSoft'], ['good', 'ok'], ['bad', 'bad'], ['attention', 'warn'],
-    ['bg-2', 'bar'], ['surface-3', 'line'], ['line-card', 'line']])
-    assert.ok(css.includes(`--ds-${ds}:${kit[ui].dark}`), `--ds-${ds} should be the kit's ${ui} (${kit[ui].dark})`);
+// Local AI's stylesheet named its colours --ds-* before the kit (they carried the kit's dark values, and a test kept
+// them equal). Every rule reads the kit's --ui-* names now, so the --ds-* names are gone: nothing under app/public
+// defines or reads one. A --ds-* name nobody defines draws as nothing (Agent World's watch caption read seven of them:
+// no radius, and colours from before the kit), so every var() the watch caption reads is a name the kit defines.
+test('no --ds-* name is left: the app reads the kit\'s --ui-* values', () => {
+  const left = [];
+  const walk = dir => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) walk(full);
+    else if (/\.(css|js|mjs|html)$/.test(e.name)) for (const n of new Set(fs.readFileSync(full, 'utf8').match(/--ds-[a-z0-9-]+/g) || [])) left.push(`${path.relative(pub, full)}: ${n}`);
+  } };
+  walk(pub);
+  assert.deepEqual(left, []);
+  const kit = new Set(read('ui/tokens.css').match(/--ui-[a-z0-9-]+(?=\s*:)/g));
+  const watch = [...new Set([...read('agent-world-watch.js').matchAll(/var\(\s*(--[\w-]+)/g)].map(m => m[1]))];
+  assert.ok(watch.length >= 9, 'the watch caption takes its colours, sizes and radii from variables');
+  assert.deepEqual(watch.filter(n => !kit.has(n)), [], 'the watch caption reads a name the kit does not define');
 });
 
 // Pi Hub A22 1.3 (step 13, L3): the kit's values come from the kit's own file. index.html loads /ui/tokens.css before
@@ -46,8 +53,6 @@ test('no old navy shades in the app chrome', () => {
     'rgba(9,11,15,', 'rgba(7,11,17,', 'rgba(7,10,15,', 'rgba(9,14,22,', 'rgba(4,8,14,',
     '#0b1118', '#121a24', '#1a2431', '#5ab4ff', 'rgba(92,184,255,', 'rgba(90,180,255,', 'Figtree'];
   assert.deepEqual(old.filter(c => css.includes(c)), []);
-  // Faint text is the kit's muted at 90% over the page: neutral, and 4.5:1 on the page, a card, the well and a tab.
-  assert.ok(css.includes('--ds-faint:#9ba29d'), '--ds-faint is #9ba29d');
 });
 
 // Fresh look review, 25 Oct: the last colours from before the kit (the lavender logo tile, a periwinkle blue, a navy

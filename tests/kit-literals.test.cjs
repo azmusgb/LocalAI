@@ -70,7 +70,7 @@ test('local CI runs the check as a step beside Kit drift', () => {
 // sits between `/* kit-clean:start <name> */` and `/* kit-clean:end */`; inside one, every var() is a kit value. L4 marks
 // the shell and the shared parts, and takes the --ux-* colour aliases out of the whole file. L5 marks Setup's own blocks; L6 marks Improve's (Changes, Signals, Claude Code, Atlas); L7 marks Projects' (the page's rows and detail, Library's rows). L8 marks Work's: the approval sheet, run rows and the run view, Notifications, the timeline and its Select bar join "phone shell follow-ups", and the run view's bodies join "improve changes". L9 marks Ask's: Home's mode select, image studio, composer and chat body and What's new sit between the earlier regions, so those join into "design system to improve changes"; Spreadsheets gets its own. L9's remainder cleans the rest (Agents and Missions, Agent World's panels, the audit
 // log, automations, Inbox, integration cards, the framed strip, the offline banner, pins, the command palette): every
-// rule but the --ds-* definitions reads the kit, so the file is two regions, one each side of those definitions. A cleaned
+// rule reads the kit, in two regions, one each side of where the --ds-* definitions were (they are gone: appliance-ui.test.cjs). A cleaned
 // block that touches a cleaned section joins it (first-run, the page list and model downloads are in "design system",
 // secure connection in "phone shell"): the shell's download budget has no room for a pair of markers each.
 const cleanRegions = css => [...css.matchAll(/\/\* kit-clean:start ([\w -]+?) \*\/([\s\S]*?)\/\* kit-clean:end \*\//g)].map(m => ({ name: m[1], body: m[2] }));

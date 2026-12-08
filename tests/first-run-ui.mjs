@@ -104,5 +104,66 @@ await check('dismissing Get started keeps it hidden after reload', async () => {
 });
 await check('no script errors', async () => assert.deepEqual(errors, []));
 
+// LA-07: Get started is for an install with something missing. A read that failed says nothing about that, so the card
+// stays away (an owner with years of work must not be asked to "get started" because one request failed) and the
+// reads are made again on the next page change. The config read is not remembered as empty either.
+{
+  const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
+  await ctx.addInitScript(() => { if (!sessionStorage.getItem('seeded')) { localStorage.clear(); sessionStorage.setItem('seeded', '1') } });
+  const p = await ctx.newPage();
+  const errs = [];
+  p.on('pageerror', e => errs.push(e.message));
+  const state = { runs: 'error', models: { available: true, default: 'house-model', defaultInstalled: true, models: ['house-model'], installed: ['house-model'] }, config: 'error' };
+  const answer = (route, v) => v === 'error' ? route.fulfill({ status: 500, json: { error: 'storage is busy' } }) : v === 'down' ? route.abort() : route.fulfill({ json: v });
+  await p.route('**/api/runs?limit=1', route => answer(route, state.runs));
+  await p.route('**/api/models', route => answer(route, state.models));
+  await p.route('**/api/config', route => answer(route, state.config));
+  const go = async id => { await p.evaluate(v => window.LocalAIRouter.open(v), id); await p.waitForTimeout(600); };
+  await p.goto(base, { waitUntil: 'networkidle' });
+  await p.waitForFunction(() => window.LocalAIRouter);
+  await check('Get started does not appear when the list of work could not be read (HTTP 500)', async () => {
+    await p.waitForTimeout(600);
+    assert.equal(await p.locator('#firstRun').count(), 0);
+  });
+  await check('nor when the models could not be read at all', async () => {
+    state.models = 'down'; state.runs = { items: [] };
+    await go('settings'); await go('home');
+    assert.equal(await p.locator('#firstRun').count(), 0);
+  });
+  await check('work that could be read on the next page change, and exists, keeps it away', async () => {
+    state.models = { available: true, default: 'house-model', defaultInstalled: true, models: ['house-model'], installed: ['house-model'] };
+    state.runs = { items: [{ id: 'run-1', type: 'chat', title: 'Earlier work', status: 'completed' }] };
+    await go('settings'); await go('home');
+    assert.equal(await p.locator('#firstRun').count(), 0);
+  });
+  await check('a new install whose first reads failed gets the card once they answer', async () => {
+    await p.reload({ waitUntil: 'networkidle' });
+    await p.waitForFunction(() => window.LocalAIRouter);
+    assert.equal(await p.locator('#firstRun').count(), 0, 'the reload read existing work');
+    state.runs = 'error';
+    await p.reload({ waitUntil: 'networkidle' });
+    await p.waitForFunction(() => window.LocalAIRouter);
+    state.runs = { items: [] }; state.models = 'down';
+    await go('settings');
+    assert.equal(await p.locator('#firstRun').count(), 0);
+    // The model server not answering is an answer (502 with available: false): Get started says it can't check yet.
+    state.models = { available: false, default: 'house-model', models: ['house-model'], installed: [] };
+    await go('home');
+    await p.waitForSelector('#firstRun', { timeout: 5000 });
+    assert.equal(await p.locator('#firstRun').count(), 1, 'one card, however many times the reads were retried');
+  });
+  await check('a config read that failed is read again, not remembered as empty', async () => {
+    // With no model list, the model's name comes from the config: unread the first time, read on Check again.
+    state.models = 'down';
+    await p.locator('#firstRun [data-first-run-recheck]').click();
+    await p.waitForFunction(() => /the default model/.test(document.querySelector('#firstRun [data-step="model"]')?.textContent || ''), null, { timeout: 5000 });
+    state.config = { model: 'config-model' };
+    await p.locator('#firstRun [data-first-run-recheck]').click();
+    await p.waitForFunction(() => /config-model/.test(document.querySelector('#firstRun [data-step="model"]')?.textContent || ''), null, { timeout: 5000 });
+  });
+  await check('no script errors with failed reads', async () => assert.deepEqual(errs, []));
+  await ctx.close();
+}
+
 await browser.close();
 if (failed) { console.log(`${failed} first-run check(s) failed`); process.exit(1) }

@@ -312,9 +312,10 @@ test('no inline style= in index.html', () => {
   assert.deepEqual([...owner.matchAll(/<[a-z][^>]*\sstyle="[^"]*"[^>]*>/g)].map(m => m[0].slice(0, 80)), []);
 });
 
-// Five type sizes and three radii (plan E6): every font size and radius outside Missions comes from a --ds-* token, and
-// nothing reads under 13 px except badges and pills.
-test('font sizes and radii come from the --ds-* scale', () => {
+// Type sizes and radii (plan E6, then the kit's scale): no font size or radius outside Missions is written in px; each
+// comes from a token. The tokens were app.css's own --ds-* (five steps from 13 px) and are the kit's --ui-* now, whose
+// smallest step, for meta lines only, is 12 px (DESIGN.md, Type).
+test('font sizes and radii come from the kit\'s scale', () => {
   const css = fs.readFileSync(path.join(pub, 'app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const missions = /awc|agent-|#agents|mission-|route-|timeline-(step|vertical|dot)|inspector|evidence-|history-(row|state)|result-card|routing-rationale|mini-plan|execution-output|agent-world/;
   const stray = [];
@@ -324,6 +325,7 @@ test('font sizes and radii come from the --ds-* scale', () => {
     for (const d of m[2].matchAll(/border-radius:\s*([^;]+)/g)) if (/\b(?:[1-9]|[1-9]\d)(?:\.\d+)?px\b/.test(d[1])) stray.push(`${sel.slice(0, 60)} { ${d[0]} }`);
   }
   assert.deepEqual(stray, []);
-  const root = /--ds-fs-1:(\d+)px;--ds-fs-2:(\d+)px;--ds-fs-3:(\d+)px;--ds-fs-4:(\d+)px;--ds-fs-5:(\d+)px/.exec(css);
-  assert.ok(root && Number(root[1]) >= 13, 'five steps, the smallest 13 px');
+  assert.doesNotMatch(css, /--ds-/, 'no --ds-* name is defined or read');
+  const sizes = Object.values(JSON.parse(fs.readFileSync(path.join(pub, 'ui', 'tokens.json'), 'utf8')).size);
+  assert.ok(sizes.length >= 5 && Math.min(...sizes) >= 12, 'the kit\'s steps, the smallest 12 px');
 });

@@ -14,21 +14,31 @@ function createImages(ctx, timing = {}) {
   const HOLD_MAX_MS = 15 * 60 * 1000; // the longest a timed-out job keeps text waiting, whatever its own time limit
   const { COMFY_URL, IMAGE_ESTIMATES, IMAGE_PROMPT_MODEL, MODEL, OLLAMA_URL, URL, buildImageModelCatalog, cleanRunId, comfyOptions, fetchWithTimeout, getCheckpointNames, imageEngines, json, modelFetchWithTimeout, readBody, recordActivity, recordArtifact, runLedger, titleFromText, unloadTextModel, unloadResidentModels, warmTextModel, modelUsageTracker, checkExternalGpuBusy, exclusiveGpu } = ctx;
   // Every model list the image engines need, from ComfyUI's object_info. A node type that isn't installed
-  // (UnetLoaderGGUF before ComfyUI-GGUF) just yields an empty list. UNETLoader lists models/diffusion_models and
-  // CLIPLoader lists models/text_encoders (plus models/clip), which Z-Image Turbo needs.
+  // (UnetLoaderGGUF before ComfyUI-GGUF) is answered by ComfyUI as {} and yields an empty list. UNETLoader lists
+  // models/diffusion_models and CLIPLoader lists models/text_encoders (plus models/clip), which Z-Image Turbo needs.
+  // A list that could not be read (an error, a body that isn't JSON, or no answer in 7 s, which happens while ComfyUI
+  // loads a model) is empty too, and its node is named in `unread`: unread is not "nothing installed".
   async function getImageModelLists() {
+    const unread = [];
     const read = async (node, input) => {
       try {
         const r = await fetchWithTimeout(`${COMFY_URL}/object_info/${node}`, {}, 7000);
-        if (!r.ok) return [];
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return comfyOptions((await r.json())?.[node]?.input?.required?.[input]);
-      } catch { return []; }
+      } catch { unread.push(node); return []; }
     };
     const [checkpoints, unets, clips, vaes, upscalers, diffusionModels, textEncoders] = await Promise.all([
       getCheckpointNames(), read('UnetLoaderGGUF', 'unet_name'), read('DualCLIPLoader', 'clip_name1'), read('VAELoader', 'vae_name'), read('UpscaleModelLoader', 'model_name'),
       read('UNETLoader', 'unet_name'), read('CLIPLoader', 'clip_name')
     ]);
-    return { checkpoints, unets, clips, vaes, upscalers, diffusionModels, textEncoders };
+    return { checkpoints, unets, clips, vaes, upscalers, diffusionModels, textEncoders, unread };
+  }
+  // What was asked for can't be confirmed while a list is unread: say so (503) rather than make something else.
+  function modelsUnread(what, nodes) {
+    const err = new Error(REASONS.imageModelsUnread(what, nodes));
+    err.status = 503;
+    err.code = 'IMAGE_MODELS_UNREAD';
+    return err;
   }
   async function apiImageModels(req, res) {
     try {
@@ -257,11 +267,17 @@ function createImages(ctx, timing = {}) {
       const original = String(body.prompt || '').trim();
       if (!original) return json(res, 400, { error: 'prompt is required' });
 
-      const lists = await getImageModelLists();
+      let lists;
+      try { lists = await getImageModelLists(); }
+      catch (e) { throw modelsUnread('the image models', [`CheckpointLoaderSimple: ${String(e.message || e)}`]); }
       const found = imageEngines.discoverEngines(lists);
       // Engine by id; a checkpoint picked under Advanced (or sent by older clients); else the default engine.
       let engine = found.engines.find(e => e.id === body.engine) || null;
       if (!engine && body.checkpoint && lists.checkpoints.includes(body.checkpoint)) engine = found.engines.find(e => e.files.checkpoint === body.checkpoint) || imageEngines.customEngine(body.checkpoint);
+      // The engine asked for isn't among those found, and a list it may need went unread: not the same as not installed.
+      // (A checkpoint picked under Advanced is settled by the checkpoint list, which was read.)
+      const engineUnread = lists.unread.filter(n => n !== 'UpscaleModelLoader');
+      if (!engine && body.engine && body.engine !== 'custom' && engineUnread.length) throw modelsUnread(`the image engine asked for (${String(body.engine).slice(0, 40)})`, engineUnread);
       if (!engine) engine = found.engines.find(e => e.id === found.defaultEngine) || (lists.checkpoints[0] ? imageEngines.customEngine(lists.checkpoints[0]) : null);
       if (!engine) throw new Error('No image models were found in ComfyUI');
 
@@ -285,6 +301,7 @@ function createImages(ctx, timing = {}) {
       const userNegative = body.negativePrompt === undefined || body.negativePrompt === null ? engine.negative : String(body.negativePrompt);
       const style = imageEngines.STYLES[body.style] ? body.style : 'none';
       const upscaler = body.upscale === true && !preview ? found.upscaler : null;
+      if (body.upscale === true && !preview && !upscaler && lists.unread.includes('UpscaleModelLoader')) throw modelsUnread('the upscaler', ['UpscaleModelLoader']);
       const enhance = body.enhance === true && !fromPreview;
       const strength = Math.max(0.1, Math.min(1, Number(body.strength) || 0.6));
 

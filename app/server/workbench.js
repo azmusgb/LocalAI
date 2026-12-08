@@ -76,9 +76,24 @@ function createWorkbench(ctx) {
       json(res,200,{isRepo:true,path:workspaceRel(root),branch,commit:commit.slice(0,12)});
     }catch(e){storageError(res,e,400)}
   }
-  // Child processes run model- or user-supplied commands; never hand them the appliance's secrets.
-  const SECRET_ENV=/TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL/i;
-  function childEnv(extra={}){const env={};for(const [k,v] of Object.entries(process.env))if(!SECRET_ENV.test(k))env[k]=v;return {...env,...extra}}
+  // Child processes run model- or user-supplied commands; never hand them the appliance's secrets. Two checks: a name
+  // must be on the allow-list, and must not look like a secret. CHILD_ENV is what a command (node, npm, git, python3)
+  // needs from the system; SERVER_ENV is the appliance's own settings that aren't secrets, which only the staged copy
+  // of this server gets (the self-change smoke test), so it reads the same services as the running one. A new setting
+  // goes in SERVER_ENV; a new secret gets a name SECRET_ENV matches (tests/security-contract.test.cjs checks both).
+  const SECRET_ENV=/TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL/i;
+  const CHILD_ENV=new Set('PATH HOME USER LOGNAME SHELL HOSTNAME LANG LANGUAGE TZ TERM TMPDIR TMP TEMP NODE_ENV NODE_OPTIONS NODE_PATH NODE_EXTRA_CA_CERTS SYSTEMROOT WINDIR PATHEXT COMSPEC USERPROFILE APPDATA LOCALAPPDATA'.split(' '));
+  const SERVER_ENV=new Set(('PORT LOCAL_UI_PORT APP_VERSION DATA_DIR WORKSPACE_ROOT SELF_APP_ROOT REPORT_PATH MODEL GRIDCRAFT_MODEL IMAGE_PROMPT_MODEL PROTECTED_MODELS '
+    +'OLLAMA_URL COMFY_URL N8N_URL PROXY_URL SEARXNG_URL GRIDCRAFT_URL MAC_AI_HOME_URL MAC_DSH_URL OPEN_METEO_URL OPEN_METEO_GEO_URL REVERSE_GEO_URL VAPID_SUBJECT PUSH_TEST_ENDPOINT_HOST '
+    +'CAPABILITY_CACHE_MS CHAT_MODEL_TIMEOUT_MS CHAT_TOTAL_TIMEOUT_MS ENGINEERING_MODEL_TIMEOUT_MS HEALTH_SETTLE_MS HEALTH_TICK_MS REASONING_HEARTBEAT_MS SEARCH_CHECK_MS SSE_KEEPALIVE_MS '
+    +'LOCALAI_ALLOWED_HOSTS LOCALAI_ATLAS_ALLOW_REMOTE LOCALAI_ATLAS_GRAPH LOCALAI_ATLAS_REPOS LOCALAI_ATLAS_SNAPSHOTS LOCALAI_ATLAS_URL LOCALAI_BAMBUDDY_PRINTER LOCALAI_BAMBUDDY_URL '
+    +'LOCALAI_CEREBRAS_CODER LOCALAI_CEREBRAS_REASONER LOCALAI_CEREBRAS_URL LOCALAI_CHAT_LEASE_MS LOCALAI_CHAT_ONLINE_MS LOCALAI_CHAT_PAIR_TTL_MS LOCALAI_FACT_SUGGESTIONS LOCALAI_GO_HOST '
+    +'LOCALAI_GPU_EXCLUSIVE LOCALAI_GROQ_CODER LOCALAI_GROQ_REASONER LOCALAI_GROQ_URL LOCALAI_HOST_ADDRESSES LOCALAI_HOST_IP LOCALAI_KEEP_ALIVE LOCALAI_LAB_CAMERA_URL LOCALAI_MATERIALS_URL '
+    +'LOCALAI_MISSION_MODEL_CONCURRENCY LOCALAI_MISSION_NUM_CTX LOCALAI_MISSION_TIMEOUT_MS LOCALAI_MODEL_WEIGHT_BUDGET_BYTES LOCALAI_NAME LOCALAI_NOTIFY_LOG LOCALAI_NUM_CTX LOCALAI_NUM_CTX_LARGE '
+    +'LOCALAI_PI_HUB_NOTIFY_URL LOCALAI_PI_HUB_URL LOCALAI_PUBLIC_HOST LOCALAI_REMOTE_NAME LOCALAI_REPO_URL LOCALAI_RESEARCH LOCALAI_RESEARCH_READER LOCALAI_SIGN_IN LOCALAI_TEST_NOW_FILE '
+    +'LOCALAI_THINKING_SETTINGS LOCALAI_VOICE_BUDGET_MS LOCALAI_VOICE_QUEUE_WAIT_MS LOCALAI_WORKSHOP_CAMERA_PROBES LOCALAI_WORKSHOP_CAMERA_URL LOCALAI_WORKSHOP_URL').split(' '));
+  // Windows spells some names in mixed case (Path, SystemRoot), so the system list is matched without case.
+  function childEnv(extra={},forServer=false){const env={};for(const [k,v] of Object.entries(process.env))if((CHILD_ENV.has(k.toUpperCase())||/^LC_/.test(k)||(forServer&&SERVER_ENV.has(k)))&&!SECRET_ENV.test(k))env[k]=v;return {...env,...extra}}
   function allowedCommand(cmd){return ['node','npm','npx','git','python3','pytest'].includes(cmd)}
   async function apiWorkbenchCommand(req,res){
     if(!requireFeature(res,10))return;

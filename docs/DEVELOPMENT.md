@@ -236,14 +236,14 @@ and loads three scripts: `view-registry.js`, `app.js` (an ES module), then `ui.j
 | `view-registry.js` | The single list of domains, pages, tabs, labels, descriptions and retired ids (`ALIASES`). The rail, phone menu, breadcrumb, command palette and page headings read it. `tests/view-registry.test.cjs` checks it against `index.html` |
 | `app.js` | Core app: state, chat, images, library, status, routing between views |
 | `ui.js` | Hand-maintained bundle of former separate scripts. Each section starts with `// ==== <name>.js ====` and is its own scope, in load order: `ui-kit`, `agent-specialists`, `mobile-overhaul`, `ux-architecture-v2`, `agent-world-city`, `claude-board`, `claude-chat`, `integration-hub-v2`, `execution-runtime`, `first-run`, `secure-connection` |
-| `app.css` | One stylesheet in cascade order; sections start with `/* ==== <name> ==== */`. The `design-system.css` section comes after the older sections and maps their tokens (`--panel…`, `--ux-…`, `--aw-…`) onto `--ds-*` tokens; feature sections added since follow it |
+| `app.css` | One stylesheet in cascade order; sections start with `/* ==== <name> ==== */`. The `design-system.css` section comes after the older sections; feature sections added since follow it. Its rules read the kit's `--ui-*` values (`/ui/tokens.css`); the `--ds-*` names it once defined are gone |
 | `sw.js` | Service worker. Shell files are always revalidated (ETag), so a deploy shows on the next load. Add new shell files to `SHELL` and change `CACHE` |
 | `spreadsheets.js` | Projects › Spreadsheets: GridCraft requests (`gridcraft.html` only redirects there) |
 
 `scripts/design-system-overrides.py app/public` regenerates the block at the end of the design-system section
 of `app.css` that raises small text to 11 px and turns all-caps labels into sentence case; see its docstring.
 
-Use `--ds-*` tokens for new styles and the `LocalAIKit` helpers (`ui-kit` section) for icons and status badges.
+Use the kit's `--ui-*` values for new styles (never a `--ds-*` name: none is defined, and the literals check counts one) and the `LocalAIKit` helpers (`ui-kit` section) for icons and status badges.
 
 ## Conventions
 
