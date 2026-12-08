@@ -7,8 +7,8 @@
 // request at all. What goes out is redacted first (redact): keys and secret values, bearer tokens, absolute paths,
 // private and tailnet addresses, email addresses. The Activity log gets one line per cloud call, never the text.
 
-// The names childEnv treats as secrets (app/server/workbench.js): their values never go out.
-const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL/i;
+// Treat a standalone KEY segment as sensitive, including control, integration and encryption keys.
+const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL|(?:^|_)KEY(?:_|$)/i;
 // Asking about Local AI's own keys, tokens, passwords or setup: that work stays here whatever its kind.
 const SECRETISH = /\b(api[ _-]?keys?|approval[ _-]?key|private[ _-]?key|secret[ _-]?key|keys? file|tokens?|secrets?|passwords?|passwd|credentials?|stack\.env|env file|environment variables?|certificates?|certs?|ssh|config(uration)? files?)\b|\.env\b/i;
 // Files whose name says they hold a secret never go out, whatever is in them.
@@ -33,11 +33,10 @@ function secretish(text) { const t = String(text || ''); return SECRETISH.test(t
 function cloudSafePath(rel) { return !SECRET_FILE.test(String(rel || '').replace(/\\/g, '/')); }
 function redact(text, env = process.env, extra = []) {
   let t = String(text ?? '');
-  for (const v of extra || []) { const value = String(v ?? '').trim(); if (value.length >= 6) t = t.split(value).join('[secret]'); }
-  for (const [k, v] of Object.entries(env || {})) {
-    const value = String(v ?? '').trim();
-    if (SECRET_ENV.test(k) && value.length >= 6) t = t.split(value).join('[secret]');
-  }
+  const values = [...(extra || []), ...Object.entries(env || {}).filter(([name]) => SECRET_ENV.test(name)).map(([, value]) => value)]
+    .map(value => String(value ?? '').trim()).filter(value => value.length >= 6);
+  // A shorter secret must not mask the prefix of another, leaving its suffix in the outgoing text.
+  for (const value of [...new Set(values)].sort((a, b) => b.length - a.length)) t = t.split(value).join('[secret]');
   for (const [re, to] of REDACTIONS) t = t.replace(re, to);
   return t;
 }

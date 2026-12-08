@@ -71,6 +71,17 @@ test('what goes out is redacted: keys, secret env values, bearer tokens, absolut
   assert.equal(redact('plain words stay'), 'plain words stay');
 });
 
+test('redaction covers segmented integration keys without treating ordinary names as keys', () => {
+  const env = { DEVICE_CONTROL_KEY: 'fixture-device-value', key_rotation: 'fixture-rotation-value', KEYBOARD_LAYOUT: 'fixture-layout' };
+  assert.equal(redact('fixture-device-value fixture-rotation-value fixture-layout', env), '[secret] [secret] fixture-layout');
+});
+
+test('redaction gives a longer value priority across configured and file-backed secrets', () => {
+  const env = { SERVICE_ENCRYPTION_KEY: 'fixture-key-long', SERVICE_TOKEN: 'fixture-prefix' };
+  const extra = ['fixture-key', 'fixture-prefix-long'];
+  assert.equal(redact('fixture-key-long fixture-prefix-long fixture-key fixture-prefix', env, extra), '[secret] [secret] [secret] [secret]');
+});
+
 test('secretish: asking about Local AI\'s own keys, tokens, passwords or config', () => {
   for (const t of ['Rotate the Groq API key', 'show me stack.env', 'change the admin password', 'where is the approval key', 'print the environment variables', 'update the TLS certificate', 'what tokens does the display use'])
     assert.ok(secretish(t), t);
