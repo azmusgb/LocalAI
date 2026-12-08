@@ -25,8 +25,8 @@ const needsRuns = () => [item('engineering', 'Fix the login bug', 10 * 60e3, 'aw
 const caps = () => ({ services: ['ollama', 'search', 'comfy', 'n8n'].map(name => ({ name, label: name, state: 'HEALTHY', required: true })), models: { defaultInstalled: true }, images: { available: true }, version: '1' });
 
 const okStatus = () => ({ overall: 'HEALTHY', checkedAt: new Date().toISOString(), services: caps().services.map(x => ({ ...x, impact: 'Works.' })), certification: {} });
-async function open(viewport, hash, { scheme = 'dark', runs = needsRuns, capabilities = caps, hub = null, status = null, capStatus = 200, text = false, inset = 0 } = {}) {
-  const ctx = await browser.newContext({ serviceWorkers: 'block', viewport, colorScheme: scheme, isMobile: viewport.width < 760, hasTouch: viewport.width < 760 });
+async function open(viewport, hash, { scheme = 'dark', runs = needsRuns, capabilities = caps, hub = null, status = null, capStatus = 200, text = false, inset = 0, touch = viewport.width < 760, safe = null } = {}) {
+  const ctx = await browser.newContext({ serviceWorkers: 'block', viewport, colorScheme: scheme, isMobile: touch, hasTouch: touch });
   await ctx.addInitScript(s => { try { if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem('seeded', '1'); for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v); } } catch {} }, { 'localai.firstRun.done': '1' });
   const page = await ctx.newPage();
   await ctx.route(u => u.pathname === '/api/approvals', r => json(r, { items: [] }));
@@ -34,7 +34,7 @@ async function open(viewport, hash, { scheme = 'dark', runs = needsRuns, capabil
   await ctx.route(u => u.pathname === '/api/capabilities', r => json(r, capabilities(), capStatus));
   await ctx.route(u => u.pathname === '/api/status', r => status ? status(r) : json(r, okStatus()));
   await ctx.route(u => u.pathname === '/api/runs', r => json(r, { items: runs(), summary: {} }));
-  if (inset) { const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: inset, bottom: 0, left: 0, right: 0 } }); }
+  if (inset || safe) { const cdp = await ctx.newCDPSession(page); await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: safe || { top: inset, bottom: 0, left: 0, right: 0 } }); }
   await page.goto(base + '/' + hash, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => typeof window.showView === 'function' && window.LocalAIRouter && window.LocalAIHome && location.hash, null, { timeout: 8000 });
   await page.waitForSelector('#uxMobileNav', { state: 'attached', timeout: 8000 });
@@ -75,7 +75,7 @@ for (const scheme of ['light', 'dark']) for (const large of [false, true]) {
           }
           const nav = document.getElementById('uxMobileNav'), spans = [...nav.querySelectorAll('button>span')];
           const navClipped = spans.filter(sp => sp.scrollWidth > sp.clientWidth + 1 || sp.getBoundingClientRect().right > sp.closest('button').getBoundingClientRect().right + 1 || sp.getBoundingClientRect().left < sp.closest('button').getBoundingClientRect().left - 1).map(sp => sp.textContent);
-          const sr = spans.map(sp => sp.getBoundingClientRect()), navOverlap = sr.some((a, i) => sr.slice(i + 1).some(b => a.left < b.right - 0.5 && b.left < a.right - 0.5));
+          const sr = spans.map(sp => sp.getBoundingClientRect()), navOverlap = sr.some((a, i) => sr.slice(i + 1).some(b => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5));
           const overflowX = document.documentElement.scrollWidth > innerWidth;
           return { bar: box(bar), strip: hasStrip ? box(strip) : null, levels, unreachable, clipped, navClipped, navOverlap, overflowX, n: buttons.length, sy: scrollY };
         });
@@ -111,29 +111,81 @@ await check('the open tab bar destination differs in background, icon weight, la
   await page.context().close();
 });
 
-// (1) The on-screen keyboard. Chromium resizes the layout viewport when a keyboard opens (as Android Chrome does), which is
-// what shrinking the viewport emulates. iOS Safari instead keeps the layout viewport and shrinks only visualViewport; that
-// cannot be emulated here, Home's own dock (home.js dockToNav) is written for it and the tab bar is hidden while Home types.
-for (const [view, sel] of [['#home', '#commandInput'], ['#ask', '#chatInput']]) {
-  await check(`keyboard open on ${view}: the tab bar does not cover the focused field and the field stays on screen`, async () => {
-    const page = await open(phone, view);
-    await page.evaluate(s => window.scrollTo(0, 1e6), sel);
-    await page.focus(sel);
-    await page.setViewportSize({ width: 390, height: 420 });
-    await page.waitForTimeout(400);
-    await page.evaluate(s => document.querySelector(s).scrollIntoView({ block: 'center' }), sel);
-    await page.waitForTimeout(200);
-    const r = await page.evaluate(s => {
-      const f = document.querySelector(s).getBoundingClientRect(), n = document.getElementById('uxMobileNav'), nb = getComputedStyle(n).display === 'none' ? null : n.getBoundingClientRect();
-      const bar = document.getElementById('uxContextBar').getBoundingClientRect();
-      const c = document.getElementById('homeComposer'), cb = c && getComputedStyle(c).display !== 'none' ? c.getBoundingClientRect() : null;
-      return { f: { top: f.top, bottom: f.bottom }, navTop: nb ? nb.top : null, barBottom: bar.bottom, composerTop: cb ? cb.top : null, vh: innerHeight };
-    }, sel);
-    assert.ok(r.f.bottom <= r.vh + 0.5 && r.f.top >= -0.5, `field is off screen: ${JSON.stringify(r)}`);
-    if (r.navTop !== null) assert.ok(r.f.bottom <= r.navTop + 0.5, `tab bar covers the field: ${JSON.stringify(r)}`);
+// Exercise both browser viewport models; the physical Safari keyboard/VoiceOver still need a phone.
+for (const [view, sel, wrap] of [['home', '#commandInput', '#homeComposer'], ['ask', '#chatInput', '.view.active .composer-wrap']]) {
+  await check(`${view}: focus without an on-screen keyboard keeps the tabs, visual viewport resize docks the composer`, async () => {
+    const page = await open(phone, '#home', { safe: { top: 0, left: 0, right: 0, bottom: 34 } });
+    if (view === 'ask') await page.evaluate(() => window.LocalAIRouter.open('ask'));
+    await page.locator(sel).focus();
+    assert.equal(await page.locator('#uxMobileNav').isVisible(), true, 'hardware keyboard focus must not hide tabs');
+    await page.evaluate(() => {
+      const vv = window.visualViewport;
+      Object.defineProperty(vv, 'height', { configurable: true, value: 500 });
+      vv.dispatchEvent(new Event('resize'));
+    });
+    await page.locator('#uxMobileNav').waitFor({ state: 'hidden' });
+    await page.waitForFunction(w => document.querySelector(w).getBoundingClientRect().bottom <= 501, wrap);
+    if (shots) await page.screenshot({ path: `${shots}/iphone-${view}-keyboard.png` });
+    // Safari can restore the viewport while the field still has focus.
+    await page.evaluate(() => {
+      const vv = window.visualViewport;
+      delete vv.height;
+      vv.dispatchEvent(new Event('resize'));
+    });
+    await page.locator('#uxMobileNav').waitFor({ state: 'visible' });
+    await page.waitForFunction(w => document.querySelector(w).getBoundingClientRect().bottom <= document.getElementById('uxMobileNav').getBoundingClientRect().top + 1, wrap);
+    // Leaving while the keyboard is open also restores navigation, without relying on focusout.
+    await page.evaluate(() => {
+      document.addEventListener('focusout', e => e.stopPropagation(), { capture: true, once: true });
+      const vv = window.visualViewport;
+      Object.defineProperty(vv, 'height', { configurable: true, value: 500 });
+      vv.dispatchEvent(new Event('resize'));
+    });
+    await page.locator('#uxMobileNav').waitFor({ state: 'hidden' });
+    await page.evaluate(() => window.LocalAIRouter.go('#work'));
+    await page.waitForSelector('#work.view.active');
+    await page.locator('#uxMobileNav').waitFor({ state: 'visible' });
     await page.context().close();
   });
 }
+
+for (const vp of [{ width: 844, height: 390 }, { width: 932, height: 430 }]) {
+  for (const touch of [true, false]) {
+    await check(`${vp.width}×${vp.height}: ${touch ? 'touch keeps the five tabs above side and bottom insets' : 'desktop keeps its rail'}`, async () => {
+      const page = await open(vp, '#home', { touch, safe: { top: 0, bottom: 21, left: 47, right: 47 } });
+      assert.equal(await page.locator('#uxMobileNav').isVisible(), touch);
+      assert.equal(await page.locator('.app>aside').isVisible(), !touch);
+      if (touch) {
+        const r = await page.locator('#uxMobileNav button').evaluateAll(bs => bs.map(b => { const r = b.getBoundingClientRect(); return { l: r.left, r: r.right, h: r.height, w: r.width, b: r.bottom }; }));
+        assert.equal(r.length, 5);
+        assert.ok(r.every(x => x.l >= 47 && x.r <= vp.width - 47 && x.h >= 44 && x.w >= 44 && x.b <= vp.height - 21));
+        if (shots) await page.screenshot({ path: `${shots}/iphone-landscape-${vp.width}.png` });
+      }
+      await page.context().close();
+    });
+  }
+}
+
+await check('bottom tabs remember Library, keep Home a reset, and do not remember the System detail card', async () => {
+  const page = await open(phone, '#library');
+  const active = view => page.waitForSelector(`#${view}.view.active`);
+  const tab = id => page.locator(`#uxMobileNav [data-domain="${id}"]`).tap();
+  await active('library');
+  await tab('work'); await active('work');
+  await tab('projects'); await active('library');
+  assert.equal(new URL(page.url()).hash, '#library');
+  await page.goBack(); await active('work');
+  await page.goForward(); await active('library');
+  await page.evaluate(() => window.LocalAIRouter.go('#models')); await active('models');
+  await tab('work'); await active('work');
+  await tab('system'); await active('system');
+  assert.equal(await page.locator('#uxContextDomain').innerText(), 'System');
+  assert.equal(await page.locator('#uxContextDomain').isVisible(), true);
+  assert.equal(await page.locator('#uxContextView').innerText(), 'Assistant');
+  await page.evaluate(() => window.LocalAIRouter.go('#inbox')); await active('inbox');
+  await tab('home'); await active('home');
+  await page.context().close();
+});
 
 // The composer must clear the tab bar at any text size: at 200% the bar is taller than the stylesheet's first guess.
 for (const vp of [{ width: 390, height: 844 }, { width: 360, height: 740 }]) for (const [view, wrap, field] of [['#ask', '.view.active .composer-wrap', '#chatInput'], ['#home', '#homeComposer', '#commandInput']]) for (const keyboard of [false, true]) {
@@ -233,18 +285,24 @@ for (const [hash, owner] of [['ask', 'home'], ['create', 'home'], ['runs', 'work
 }
 
 // (4) Text enlargement on the tab bar.
-await check('text at 200%: tab bar labels sit inside their column and the page does not scroll sideways', async () => {
-  const page = await open(phone, '#home', { text: true });
+for (const width of [320, 390, 430]) await check(`${width}px text at 200%: tab bar labels sit inside their column and the page does not scroll sideways`, async () => {
+  const page = await open({ ...phone, width }, '#home');
+  const label = page.locator('#uxMobileNav button span').first();
+  const defaultSize = await label.evaluate(e => parseFloat(getComputedStyle(e).fontSize));
+  await bigText(page);
   await page.waitForTimeout(300);
   const r = await page.evaluate(() => {
     const tabs = [...document.querySelectorAll('#uxMobileNav button')];
     const cols = tabs.map(t => t.getBoundingClientRect()), out = [];
     tabs.forEach((t, i) => { const sp = t.querySelector('span'), rg = document.createRange(); rg.selectNodeContents(sp); const tr = rg.getBoundingClientRect(), c = cols[i];
-      if (tr.left < c.left - 0.5 || tr.right > c.right + 0.5 || sp.scrollWidth > sp.clientWidth + 1) out.push(sp.textContent); });
-    const overlap = cols.some((a, i) => cols.slice(i + 1).some(b => a.left < b.right - 0.5 && b.left < a.right - 0.5));
+      if (tr.left < c.left - 0.5 || tr.right > c.right + 0.5 || tr.top < c.top - 0.5 || tr.bottom > Math.min(c.bottom, innerHeight) + 0.5 ||
+          rg.getClientRects().length !== 1 || sp.scrollWidth > sp.clientWidth + 1) out.push(sp.textContent); });
+    const overlap = cols.some((a, i) => cols.slice(i + 1).some(b => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5));
     return { out, overlap, overflowX: document.documentElement.scrollWidth > innerWidth, fs: getComputedStyle(tabs[0]).fontSize };
   });
   assert.deepEqual(r.out, [], JSON.stringify(r)); assert.equal(r.overlap, false); assert.equal(r.overflowX, false);
+  assert.ok(parseFloat(r.fs) >= defaultSize * 1.9, `text grew from ${defaultSize}px to ${r.fs}`);
+  if (shots) await page.screenshot({ path: `${shots}/iphone-large-text-${width}.png` });
   await page.context().close();
 });
 

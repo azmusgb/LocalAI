@@ -420,9 +420,9 @@ body.ux-v3 .two{gap:14px}
 
 .ux-mobile-nav{display:none}
 @media(max-width:1100px) and (min-width:761px){body.ux-v3 .app{grid-template-columns:4.125rem minmax(0,1fr)}.ux-nav-shell{grid-template-columns:4.125rem}.ux-primary-item{min-height:54px}.ux-int-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.ux-int-policy-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:760px){
+@media (max-width:760px), (hover:none) and (pointer:coarse) and (orientation:landscape) and (max-height:500px) and (max-width:960px){
  body.ux-v3 .app{display:block}body.ux-v3 .brand{height:auto;padding:0;border:0;flex:1}body.ux-v3 .brandmark{width:32px;height:32px}.ux-nav-shell,body.ux-v3 .brand-sub{display:none!important}
- body.ux-v3 main{padding:0 13px calc(92px + env(safe-area-inset-bottom))}.mobile-header{display:none!important}.ux-context-bar{height:48px;margin:0 -2px 13px;padding:0 2px;top:52px}.ux-breadcrumb-home,.ux-context-domain,.ux-context-sep:nth-of-type(2),.ux-context-search{display:none}
+ body.ux-v3 main{padding:0 max(var(--ui-s-3),env(safe-area-inset-right)) var(--shell-nav,env(safe-area-inset-bottom)) max(var(--ui-s-3),env(safe-area-inset-left))}.mobile-header{display:none!important}.ux-context-bar{height:48px;margin:0 -2px 13px;padding:0 2px;top:52px}.ux-breadcrumb-home,.ux-context-domain,.ux-context-sep:nth-of-type(2),.ux-context-search{display:none}
  body.ux-v3 .topbar{margin-bottom:14px}body.ux-v3 .card{padding:14px}body.ux-v3 .two,body.ux-v3 .split{grid-template-columns:1fr!important}
  .ux-mobile-nav{position:fixed;display:grid;grid-template-columns:repeat(5,1fr);left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));z-index:60;border:1px solid var(--ui-line-2);background:color-mix(in srgb,var(--ui-bar) 95%,transparent);backdrop-filter:blur(22px);border-radius:var(--ui-r-3);padding:5px;box-shadow:0 16px 45px rgba(0,0,0,.34)}
  .ux-mobile-nav button{border:0;background:transparent;color:var(--ui-muted);border-radius:var(--ui-r-3);min-height:52px;padding:6px 2px;display:grid;place-items:center;gap:2px}.ux-mobile-nav button b{font-size:var(--ui-fs-4);line-height:1}.ux-mobile-nav button[data-active="true"]{background:rgba(63,193,201,.11);color:var(--ui-accent-text)}
@@ -991,7 +991,7 @@ kbd{font:600 var(--ui-fs-1)/1 var(--ui-mono);padding:2px 6px;border-radius:var(-
 /* Phone layer — last, so it settles what the older mobile rules above disagree on.
    Targets: one top bar, nothing hidden behind the tab bar, 44px touch targets, 16px form text (iOS zooms below that),
    two-up tiles instead of one tile per screen row, and no element wider than the screen. */
-@media (max-width:760px){
+@media (max-width:760px), (hover:none) and (pointer:coarse) and (orientation:landscape) and (max-height:500px) and (max-width:960px){
   /* overflow-x:hidden on html and body (above) made body a scroll container, so nothing sticky ever stuck on phones:
      the top bar scrolled away and the chat composer sat under the tab bar. clip stops sideways scroll without that. */
   html,body{min-width: 320px;overscroll-behavior-x: none;overflow-x:clip}
@@ -1006,7 +1006,7 @@ kbd{font:600 var(--ui-fs-1)/1 var(--ui-mono);padding:2px 6px;border-radius:var(-
 
   /* Chat: the composer sits on the docked tab bar (64px plus the home-indicator inset), like Home's. */
   .chat-shell{min-height:calc(100svh - var(--shell-nav,64px) - 147px);grid-template-rows:minmax(240px,1fr) auto}
-  .composer-wrap{bottom:var(--shell-nav,calc(64px + env(safe-area-inset-bottom)));padding:var(--ui-s-4) 0 6px}
+  .composer-wrap{bottom:var(--home-dock,var(--shell-nav,calc(64px + env(safe-area-inset-bottom))));padding:var(--ui-s-4) 0 6px}
   .toggle{min-height:var(--ui-target);font-size:var(--ui-fs-4)}
   .toggle input{width:22px;height:22px}
 
@@ -1263,10 +1263,10 @@ body.ux-v3 .ux-nav-shell{grid-template-columns:4.75rem}
 .ux-context-bar .ux-ico{display:none}
 .ux-context-brand{display:none}
 .ux-context-action[hidden]{display:none}
-@media(max-width:760px){
+@media (max-width:760px), (hover:none) and (pointer:coarse) and (orientation:landscape) and (max-height:500px) and (max-width:960px){
   body{background:var(--ui-bg)}
   /* Header: section name + page switcher on the left; page action, search and inbox on the right. */
-  body.ux-v3 .ux-context-bar{position:sticky;top:0;z-index:45;height:auto;backdrop-filter:blur(18px);display:flex;align-items:center;justify-content:flex-start;gap:0;min-height:48px;margin:0 -13px;padding:calc(var(--ui-s-1)/2 + env(safe-area-inset-top)) var(--ui-s-2) calc(var(--ui-s-1)/2) var(--ui-s-4);background:var(--ui-bg);border-bottom:0}
+  body.ux-v3 .ux-context-bar{position:sticky;top:0;z-index:45;height:auto;backdrop-filter:blur(18px);display:flex;align-items:center;justify-content:flex-start;gap:0;min-height:48px;margin:0 calc(-1 * var(--ui-s-3));padding:calc(var(--ui-s-1)/2 + env(safe-area-inset-top)) var(--ui-s-2) calc(var(--ui-s-1)/2) var(--ui-s-4);background:var(--ui-bg);border-bottom:0}
   body.ux-v3 .ux-context-bar:not(.ux-context-has-strip){margin-bottom:var(--ui-s-2)}
   body.ux-v3 .ux-context-bar .ux-context-domain,body.ux-v3 .ux-context-bar .ux-context-view{font-size:var(--ui-fs-5)!important;font-weight:650;letter-spacing:-.01em;color:var(--ui-text)}
   body.ux-v3 .ux-context-bar:not(.ux-context-has-strip) .ux-context-domain{display:none!important}
@@ -1301,14 +1301,16 @@ body.ux-v3 .ux-nav-shell{grid-template-columns:4.75rem}
   body.ux-v3 .view>.topbar>.actions{flex:1;display:flex;align-items:center;gap:var(--ui-s-2);flex-wrap:nowrap}
   body.ux-v3 .view>.topbar>.actions>:is(button,a):not(:is(button,a)~:is(button,a)){margin-left:auto}
 
-  body.ux-v3 .ux-mobile-nav{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);left:0;right:0;bottom:0;border:0;border-top:1px solid var(--ui-line);border-radius:0;padding:var(--ui-s-1) var(--ui-s-1) env(safe-area-inset-bottom);background:var(--ui-bg);box-shadow:none}
-  body.ux-v3 .ux-mobile-nav button{min-width:0;min-height:52px;padding:var(--ui-s-1) 0 var(--ui-s-1);gap:var(--ui-s-1);color:var(--ui-muted);font-size:min(var(--ui-fs-2),4.6vw);font-weight:500;align-content:start;background:transparent;border-radius:0;border-top:calc(var(--ui-s-1)/2) solid transparent}
-  body.ux-v3 .ux-mobile-nav button>span{max-width:100%;overflow-wrap:anywhere;text-align:center;line-height:1.15}
+  body.ux-v3 .ux-mobile-nav{display:flex;flex-wrap:wrap;container-type:inline-size;height:auto;gap:0;left:0;right:0;bottom:0;border:0;border-top:1px solid var(--ui-line);border-radius:0;padding:var(--ui-s-1) max(var(--ui-s-1),env(safe-area-inset-right)) env(safe-area-inset-bottom) max(var(--ui-s-1),env(safe-area-inset-left));background:var(--ui-bg);box-shadow:none}
+  body.ux-v3 .ux-mobile-nav button{display:flex;flex:1 0 19%;min-width:min-content;flex-direction:column;align-items:center;min-height:var(--ui-target);padding:var(--ui-s-1) calc(var(--ui-s-1)/2);gap:var(--ui-s-1);color:var(--ui-muted);font-size:var(--ui-fs-2);font-weight:600;align-content:start;background:transparent;border-radius:0;border-top:calc(var(--ui-s-1)/2) solid transparent}
+  @container (max-width:14rem){body.ux-v3 .ux-mobile-nav button{flex-basis:30%}}
+  body.ux-v3 .ux-mobile-nav button>span{white-space:nowrap;text-align:center;line-height:1.15}
   body.ux-v3 .ux-mobile-nav button b{display:grid;place-items:center;width:min(100%,52px);height:30px;border-radius:var(--ui-r-pill)}
   body.ux-v3 .ux-mobile-nav button b .icon{width:22px;height:22px}
   body.ux-v3 .ux-mobile-nav button[data-active="true"]{background:transparent;color:var(--ui-accent-text);font-weight:700;border-top-color:var(--ui-accent)}
   body.ux-v3 .ux-mobile-nav button[data-active="true"] b{background:var(--ui-accent-soft)}
   body.ux-v3 .ux-mobile-nav button[data-active="true"] b .icon{stroke-width:2.6}
+  body.ux-v3[data-view="system"] .ux-context-bar:not(.ux-context-has-strip) :is(.ux-context-domain,.ux-context-domain+.ux-context-sep){display:inline!important}
 }
 /* The icon sprite renders inline otherwise and pushes the page down a line. Kept in the tree (not display:none) so <use> resolves everywhere. */
 body>svg[hidden]{position:absolute;width:0;height:0;overflow:hidden}
@@ -1520,9 +1522,9 @@ body.run-view-open{overflow:hidden}
 .home-error{margin:0 0 var(--ui-s-2);padding:10px 14px;border:1px solid color-mix(in srgb,var(--ui-bad) 45%,var(--ui-line));border-radius:var(--ui-r-3);background:var(--ui-surface);color:var(--ui-bad);font-size:var(--ui-fs-4);line-height:1.4;overflow-wrap:anywhere}
 .home-context{display:flex;align-items:flex-start;gap:var(--ui-s-2);margin:0 0 var(--ui-s-2);padding:var(--ui-s-2) var(--ui-s-2) var(--ui-s-2) 14px;border:1px solid var(--ui-line-2);border-radius:var(--ui-r-3);background:var(--ui-surface);color:var(--ui-muted);font-size:var(--ui-fs-2);line-height:1.4}.home-context[hidden]{display:none}.home-context__text{flex:1;min-width:0;overflow-wrap:anywhere}.home-context__clear{flex:none;min-width:var(--ui-target);min-height:var(--ui-target);border:0;border-radius:var(--ui-r-2);background:transparent;color:var(--ui-muted);font-size:var(--ui-fs-4);line-height:1}.home-context__clear:hover{color:var(--ui-text)}.home-context__clear:focus-visible{outline:2px solid var(--ui-accent-text);outline-offset:2px}
 @media(min-width:761px){#home.active{display:flex;flex-direction:column;min-height:calc(100vh - 56px)}}
-@media(max-width:760px){
+@media (max-width:760px), (hover:none) and (pointer:coarse) and (orientation:landscape) and (max-height:500px) and (max-width:960px){
  #home{padding-bottom:var(--home-pad,92px)}
- .home-composer{position:fixed;left:8px;right:8px;bottom:var(--home-dock,calc(76px + env(safe-area-inset-bottom)));z-index:55;padding:var(--ui-s-4) 0 6px;background:linear-gradient(180deg,transparent,var(--ui-bg) 16px)}
+ .home-composer{position:fixed;left:max(var(--ui-s-2),env(safe-area-inset-left));right:max(var(--ui-s-2),env(safe-area-inset-right));bottom:var(--home-dock,var(--shell-nav,calc(76px + env(safe-area-inset-bottom))));z-index:55;padding:var(--ui-s-4) 0 6px;background:linear-gradient(180deg,transparent,var(--ui-bg) 16px)}
  /* the shell's own header already greets you on phones; Home keeps its heading for screen readers */
  #home .home-composer textarea.command{min-height:48px;padding:var(--ui-s-1);line-height:20px}
  /* a link's context is one line on a phone (its full text is the title), so the composer stays small */
@@ -1549,7 +1551,7 @@ body.run-view-open{overflow:hidden}
 .model-routing-table{width:100%;font-size:var(--ui-fs-4)}.model-routing-table th,.model-routing-table td{padding:var(--ui-s-2) 6px;text-align:left;vertical-align:top;border-top:1px solid var(--ui-line-2)}
 .home-route{display:flex;flex-wrap:wrap;gap:0 var(--ui-s-4);padding:2px var(--ui-s-1) 0}.home-route[hidden]{display:none}
 /* The view-in animation holds a transform, which would make the docked composer position against Home, not the screen. */
-@media(max-width:760px){body.ux-v3 #home{animation:none}}
+@media (max-width:760px), (hover:none) and (pointer:coarse) and (orientation:landscape) and (max-height:500px) and (max-width:960px){body.ux-v3 #home{animation:none}}
 /* Chat and research body of the run view (run-bodies.js): the thread's turns, with the reply box docked at the bottom.
    The backdrop follows the visual viewport (--run-vvh/--run-vvt, set from visualViewport) so the on-screen keyboard never covers the reply box. */
 .run-drawer-backdrop:has(.chat-body){bottom:auto;top:var(--run-vvt,0px);height:var(--run-vvh,100dvh)}
@@ -1735,9 +1737,8 @@ h1[tabindex="-1"]:focus,h1[tabindex="-1"]:focus-visible{outline:none}
 /* Work and Home: a very long run title stops at three lines. */
 .list-row__title .work-open{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 
-/* Phone keyboard (appended; nothing above edited). While the owner types in Home's composer the tab bar steps aside and
-   the composer sits on the keyboard: home.js adds body.home-typing on focus and sets --home-dock from visualViewport. */
-@media(max-width:760px){body.ux-v3.home-typing .ux-mobile-nav{display:none}}
+/* Home and Chat share the measured keyboard inset from ui.js. */
+body.ux-v3.shell-keyboard .ux-mobile-nav{display:none}
 
 /* Trust (appended; nothing above edited). */
 /* Run view: a failed start offers its next steps in one row (Try again, Open Models, Close). */

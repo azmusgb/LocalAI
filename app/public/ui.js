@@ -989,9 +989,7 @@ const REG=window.LocalAIViews;
 const DOMAINS=REG.DOMAINS.map(d=>({...d,groups:REG.sections(d.id)}));
 const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>[...r.querySelectorAll(s)];
 let allButtons=new Map();
-// Home's Needs-you count for the bell. Heard from the start: the bell is built on load, and on a slow load Home's count
-// came first and the bell said "checking" for good (25 Nov). The last count is painted when the bell is built.
-// Not read yet: checking, no badge; a failed read: "?". Never "nothing waiting" (A28). detail: {n} or {state}.
+// Keep Home's latest count even before the bell mounts. A28: unread hides the badge, failed shows "?".
 const BELL={checking:'Needs you, checking',unavailable:"Needs you, couldn't check"};let bellLast;
 const paintBell=d=>{const bell=q('#uxInboxBtn');if(!bell||!d)return;const s=BELL[d.state]?d.state:'ok',n=Math.max(0,Number(d.n)||0);bell.dataset.state=s;bell.dataset.empty=String(s==='checking'||(s==='ok'&&n===0));q('#uxInboxCount').textContent=s==='ok'?String(n):s==='unavailable'?'?':'';bell.setAttribute('aria-label',s!=='ok'?BELL[s]:n?`Needs you, ${n} waiting`:'Needs you, nothing waiting')};
 window.addEventListener('localai:needs-count',e=>paintBell(bellLast=e.detail));
@@ -1027,6 +1025,8 @@ function navigate(view){
  const target=q('#'+view);if(target){qa('.view').forEach(v=>v.classList.toggle('active',v===target));requestAnimationFrame(()=>sync(view))}
 }
 
+// Remember the last listed subpage, not a hidden view, detail card or query.
+const areaPages=new Map();
 // Desktop: the rail of areas; the page strip under the header lists the area's pages (navigation spec N5).
 function buildDesktopNav(){
  const aside=q('.app>aside'),nav=q('.app>aside nav');if(!aside||!nav)return;
@@ -1109,10 +1109,10 @@ function revealActive(strip){
 function fadeStrip(strip){const max=strip.scrollWidth-strip.clientWidth,x=strip.scrollLeft;strip.dataset.fadeStart=String(x>2);strip.dataset.fadeEnd=String(max-x>2)}
 function buildMobile(){
  if(q('#uxMobileNav'))return;
- const nav=document.createElement('div');nav.id='uxMobileNav';nav.className='ux-mobile-nav';nav.setAttribute('role','navigation');nav.setAttribute('aria-label','Primary navigation');
- DOMAINS.forEach(d=>{const b=document.createElement('button');b.type='button';b.dataset.domain=d.id;b.innerHTML='<b>'+icon(d.icon)+'</b><span>'+d.label+'</span>';b.addEventListener('click',()=>navigate(d.defaultView));nav.appendChild(b)});
+ const nav=document.createElement('nav');nav.id='uxMobileNav';nav.className='ux-mobile-nav';nav.setAttribute('aria-label','Primary navigation');
+ DOMAINS.forEach(d=>{const b=document.createElement('button');b.type='button';b.dataset.domain=d.id;b.innerHTML='<b aria-hidden="true">'+icon(d.icon)+'</b><span>'+d.label+'</span>';b.addEventListener('click',()=>navigate(areaPages.get(d.id)||d.defaultView));nav.appendChild(b)});
  document.body.append(nav);
- if(window.ResizeObserver)new ResizeObserver(()=>{const h=nav.offsetHeight,s=document.documentElement.style;if(h)s.setProperty('--shell-nav',h+'px');else s.removeProperty('--shell-nav')}).observe(nav);
+ window.LocalAIHome?.bindPhoneDock?.(nav);
 }
 // Page-open counter (D5): each page change is reported once, after a short pause, never the same page twice in a row.
 // Fire-and-forget: a failure is silent and never touches navigation. A tab reports as itself (its registry id).
@@ -1129,7 +1129,9 @@ function sync(forced){
  const view=REG.view(forced||activeView())?.id||forced||activeView(),d=domainForView(view);document.body.dataset.domain=d.id;document.body.dataset.view=view;
  // A hidden page (Missions, Chat, Images) names itself in the top bar and lights the area that owns it.
  const hidden=REG.view(view)?.domain==='hidden',page=pageForView(view),viewLabel=labelForView(page),navPage=menuPage(view);renderPageStrip(d,navPage,view);q('#uxContextDomain').textContent=d.label;q('#uxContextView').textContent=viewLabel;{const single=listedGroups(d).flatMap(g=>g.views).filter(v=>viewButton(v)).length<2;q('#uxContextBar')?.classList.toggle('ux-context-same',!hidden&&(single||viewLabel===d.label))} // the bar names the area; a hidden page (Missions) names itself
- q('#uxContextBar')?.classList.toggle('ux-context-has-strip',!q('#uxPageStrip')?.hidden);syncHeaderAction(view);
+ const strip=q('#uxPageStrip');
+ if(d.id!=='home'&&!hidden&&!strip?.hidden&&strip?.querySelector('[data-strip-view="'+view+'"]'))areaPages.set(d.id,view);
+ q('#uxContextBar')?.classList.toggle('ux-context-has-strip',!strip?.hidden);syncHeaderAction(view);
  qa('.ux-primary-item').forEach(b=>{const on=b.dataset.domain===d.id;b.dataset.active=String(on);if(on)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current')});
  qa('#uxMobileNav [data-domain]').forEach(b=>{const on=b.dataset.domain===d.id;b.dataset.active=String(on);if(on)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current')});
  countOpen(view);
