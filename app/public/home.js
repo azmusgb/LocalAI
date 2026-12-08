@@ -388,20 +388,35 @@ function dropContext(){
 // A context that only names the page it came from ("Pi Hub › More") tells the model nothing: it is dropped, unseen.
 function contextFromHash(){const C=root.LocalAIAskContext,R=root.LocalAIRouter;if(!C||!R)return;const c=C.clean(R.current().query.get('context'));if(c&&C.informative(c)){context=c;paintContext()}else if(c)dropContext()}
 function activate(){fromHash();contextFromHash();greet();loadRoute();if(root.LocalAIUI)refresh().then(schedule);streetUp()}
-function dockToNav(){
- // On phones the composer sits exactly on the tab bar, whatever its height is. While the owner types, the tab bar
- // steps aside (body.home-typing, see app.css) and the composer sits on the keyboard: iOS keeps innerHeight and only
- // shrinks visualViewport, so the keyboard is innerHeight - vv.height - vv.offsetTop (as the run view's reply box does).
- const c=$('homeComposer'),n=$('uxMobileNav');if(!c)return;
- const typing=document.body.classList.contains('home-typing');
- const phone=matchMedia('(max-width:760px)').matches&&n&&(typing||getComputedStyle(n).display!=='none');
- if(!phone){c.style.removeProperty('--home-dock');document.documentElement.style.removeProperty('--home-pad');return}
- const vv=root.visualViewport,keyboard=vv?Math.round(innerHeight-vv.height-vv.offsetTop):0;
- const dock=keyboard>0?keyboard+'px':typing?'env(safe-area-inset-bottom)':Math.round(innerHeight-n.getBoundingClientRect().top)+'px';
- c.style.setProperty('--home-dock',dock);
- document.documentElement.style.setProperty('--home-pad',Math.ceil(c.getBoundingClientRect().height)+'px');
+function bindPhoneDock(nav){
+ const s=document.documentElement.style;
+ const measure=()=>{if(nav.offsetHeight)s.setProperty('--shell-nav',nav.offsetHeight+'px');else s.removeProperty('--shell-nav')};
+ if(window.ResizeObserver)new ResizeObserver(measure).observe(nav);
+ // Focus alone also happens with a hardware keyboard. Detect the lost screen space, not just focus.
+ const vv=window.visualViewport;
+ let width=innerWidth,full=innerHeight;
+ function dock(){
+  if(width!==innerWidth){width=innerWidth;full=innerHeight}
+  const field=document.activeElement?.matches('.view.active :is(#commandInput,#chatInput)');
+  full=field?Math.max(full,innerHeight):innerHeight;
+  const gap=vv?Math.max(0,Math.round(innerHeight-vv.height-vv.offsetTop)):0;
+  const keyboard=!!field&&(!vv||vv.scale===1)&&Math.max(gap,full-innerHeight)>100;
+  document.body.classList.toggle('shell-keyboard',keyboard);
+  if(keyboard)s.setProperty('--home-dock',gap+'px');else s.removeProperty('--home-dock');
+  measure();
+ }
+ for(const type of ['focusin','resize'])window.addEventListener(type,dock,{passive:true});
+ window.addEventListener('focusout',()=>requestAnimationFrame(dock),{passive:true});
+ for(const type of ['resize','scroll'])vv?.addEventListener(type,dock,{passive:true});
+ // A route can hide the focused composer before Safari dispatches focusout.
+ const views=new MutationObserver(dock);
+ for(const id of ['home','ask'])if($(id))views.observe($(id),{attributes:true,attributeFilter:['class']});
+ dock();
 }
-function typing(on){document.body.classList.toggle('home-typing',on);dockToNav()}
+function measureComposer(){
+ const c=$('homeComposer');
+ if(c?.offsetHeight)document.documentElement.style.setProperty('--home-pad',c.offsetHeight+'px');
+}
 function init(){
  if(!$('homeComposer'))return;
  paintChip();greet();
@@ -414,19 +429,12 @@ function init(){
  $('commandGo').addEventListener('click',()=>send($('commandInput').value));
  $('homeContextClear')?.addEventListener('click',()=>{dropContext();$('commandInput')?.focus()});
  $('homeRoute')?.addEventListener('change',e=>{const o=$(e.target.id==='homeBigger'?'homeKeepLocal':'homeBigger');if(e.target.checked&&o)o.checked=false}); // one or the other
- $('commandInput').addEventListener('input',()=>{grow();paintRoute();dockToNav();root.LocalAISelfChange?.hide($('homeSelfChange'))});
- $('commandInput').addEventListener('focus',()=>typing(true));
- $('commandInput').addEventListener('blur',()=>typing(false));
+ $('commandInput').addEventListener('input',()=>{grow();paintRoute();measureComposer();root.LocalAISelfChange?.hide($('homeSelfChange'))});
  $('homeSeeAll').addEventListener('click',()=>root.LocalAIRouter?.go('#work'));
  document.addEventListener('click',e=>{const b=e.target.closest?.('.mode[data-mode]');if(b&&!syncing)setMode(b.dataset.mode)});
- addEventListener('resize',dockToNav,{passive:true});
- if(root.visualViewport){root.visualViewport.addEventListener('resize',dockToNav,{passive:true});root.visualViewport.addEventListener('scroll',dockToNav,{passive:true})}
- if(root.ResizeObserver)new ResizeObserver(dockToNav).observe($('homeComposer'));
- // The tab bar is built after this script. Dock the moment it is added, before the page is next drawn: looking again
- // on a timer left the composer on the stylesheet's guess of the bar's height for up to a tenth of a second.
- const onNav=()=>{const n=$('uxMobileNav');if(!n)return false;dockToNav();if(root.ResizeObserver)new ResizeObserver(dockToNav).observe(n);return true};
- if(!onNav()){const seen=new MutationObserver(()=>{if(onNav())seen.disconnect()});seen.observe(document.body,{childList:true,subtree:true});setTimeout(()=>seen.disconnect(),4000)}
- new MutationObserver(()=>{if(active())activate();else if(document.body.classList.contains('home-typing'))typing(false)}).observe($('home'),{attributes:true,attributeFilter:['class']}); // leaving Home brings the tab bar back even if no blur fired
+ if(root.ResizeObserver)new ResizeObserver(measureComposer).observe($('homeComposer'));
+ measureComposer();
+ new MutationObserver(()=>{if(active())activate()}).observe($('home'),{attributes:true,attributeFilter:['class']});
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&active())refresh().then(schedule)});
  // Home is on screen before the router has read the hash; a link to another page should not make Home load.
  if(active()&&onHomeHash())setTimeout(activate,0);
@@ -442,7 +450,7 @@ function loadStreet(){
 }
 root.LocalAIStreetLoad=loadStreet;
 let warned=0;function streetUp(){loadStreet().then(()=>root.LocalAIStreet.mountHome(),e=>{if(!warned++)console.warn(e.message)})}
-root.LocalAIHome={send,activate,refresh,mode:()=>cur(),setMode,printerWords,
+root.LocalAIHome={bindPhoneDock,send,activate,refresh,mode:()=>cur(),setMode,printerWords,
  // ui.js hands over the critical items of the capability check (a stopped service, an unreachable registry).
  setAttention(items){attention=(items||[]).filter(a=>a&&a.severity==='critical');paintNeeds()}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
