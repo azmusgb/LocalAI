@@ -5,6 +5,7 @@
 // what this code uses from the rest of the server.
 const { stickyPrivate } = require('../model-router');
 const { wrappedQuestion } = require('../prompt-title');
+const { normalizedExecutionStatus } = require('../change-lifecycle');
 function createRuns(ctx) {
   const { AUTOMATION_RUNS_STORE, MODEL, RUNS_STORE, WORK_CHIPS, activeRunControllers, agentRunStore, answerFeedback, approvalStore, automationRunStore, changeStore, cleanRunId, effectiveEngineeringRuns, fetchWithTimeout, gridcraftRuns, json, keptMarker, listenPort, needsYou, nowIso, projectStore, readBody, recordActivity, runCard, runLedger, sanitizeMessages, saveStore, seenRuns, storageError, titleFromText, withSeen, workKind } = ctx;
   function createChatExecution(body,streaming){
@@ -21,15 +22,6 @@ function createRuns(ctx) {
     // A failed project read files nothing; the chat itself still runs (and says the notes couldn't be read).
     let projectId;try{projectId=typeof body?.projectId==='string'&&cleanRunId(body.projectId)&&projectStore().some(p=>p.id===body.projectId)?body.projectId:undefined}catch{projectId=undefined}
     return runLedger.create({type:body?.webSearch===true?'research':'chat',title:label||titleFromText(wrappedQuestion(prompt)||prompt,body?.webSearch===true?'Research':'Chat'),input:{prompt:prompt.slice(0,4000),model,webSearch:body?.webSearch===true,messageCount:messages.length},cancellable:streaming===true,threadId:body?.threadId,projectId,retryRequest:{path:'/api/chat',body:retryBody},meta:{streaming:streaming===true,...(label?{label}:{}),...(body?.voice===true||body?.voiceRun===true?{voice:true}:{})}});
-  }
-  function normalizedExecutionStatus(value){
-    const s=String(value||'').toLowerCase();
-    if(['complete','completed','applied','success','succeeded'].includes(s))return 'completed';
-    if(['error','failed','needs_attention','validation_failed','patch_failed','deploy_failed','rejected'].includes(s))return 'failed';
-    if(['cancelled','canceled'].includes(s))return 'cancelled';
-    if(s==='awaiting_approval')return 'awaiting_approval';
-    if(['running','approved','apply_requested','staged'].includes(s))return 'running';
-    return 'queued';
   }
   function executionProgress(status,steps=[]){
     if(status==='completed')return 100;if(status==='failed'||status==='cancelled')return 0;if(status==='awaiting_approval')return 65;

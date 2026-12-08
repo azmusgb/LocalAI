@@ -2,7 +2,6 @@
   "/api/activity/clear",
   "/api/automations/update",
   "/api/brief",
-  "/api/changes/capabilities",
   "/api/display/pair/status",
   "/api/images/checkpoints",
   "/api/issues/update",

@@ -6,6 +6,7 @@
 function createStatus(ctx) {
   const { APP_VERSION, CAPABILITY_CACHE_MS, COMFY_URL, LOCAL_UI_PORT, MAC_AI_HOME_URL, MAC_DSH_URL, MODEL, N8N_URL, OLLAMA_URL, POWERSHELL_BRIDGE_TOKEN, PROXY_URL, REPORT_PATH, SEARXNG_URL, STATUS_STORE, URL, agentRunStore, buildImageModelCatalog, changeStore, createModelPulls, effectiveEngineeringRuns, fetchWithTimeout, fs, getImageModelLists, imageEngines, issueStore, json, listenPort, loadOllamaModelRuntime, notifier, notifyLib, projectStore, readBody, readState, recordActivity, release, sameOriginJson, storageError, watchdog, writeState } = ctx;
   const { clearShowCache } = require('../model-runtime');
+const { isLiveChange } = require('../change-lifecycle');
   const capabilityCache = { epoch: 0, expiresAt: 0, value: null, reset() { this.epoch += 1; this.expiresAt = 0; this.value = null; clearShowCache(); } };
 
   async function probe(name, label, url, goodCodes = [200], timeoutMs = 3000, required = true) {
@@ -318,7 +319,7 @@ function createStatus(ctx) {
       images: { ...imageCatalog, available: imageCatalog.models.some(x => x.supported) || imageCatalog.engines.length > 0 },
       projects: { count: projectStore().length },
       agents: { running: agentRunStore().filter(x => x.status === 'running').length },
-      changes: { pending: changes.filter(x => ['planned','patch_failed','validation_failed','staged','awaiting_approval','approved','apply_requested'].includes(x.status)).length },
+      changes: { pending: changes.filter(isLiveChange).length },
       issues: { open: issues.filter(x => x.status === 'open').length },
       engineering: { active: engineeringRuns.filter(x => x.status === 'running').length, awaitingApproval: engineeringRuns.filter(x => x.status === 'awaiting_approval').length },
       powershell: { configured: !!POWERSHELL_BRIDGE_TOKEN, localOnly: true, localPort: LOCAL_UI_PORT || listenPort() },

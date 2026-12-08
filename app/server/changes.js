@@ -4,6 +4,7 @@
 // Moved from server.js unchanged (the server split: docs/superpowers/specs/2026-10-18-server-split-design.md). ctx holds
 // what this code uses from the rest of the server.
 const { cloudSafePath, secretish } = require('../model-coordinator');
+const changeLifecycle = require('../change-lifecycle');
 // Claude session records. A session with no event for the live window has stopped reporting: the live row drops it
 // then (claudeLive), and the board reports it idle rather than the "active" it last sent. Sessions are pruned to the
 // newest 200 by updatedAt: about two weeks of the owner's sessions, and more than the 3000-event log can still show
@@ -44,9 +45,12 @@ function createChanges(ctx) {
   function saveChanges(items){ saveStore(CHANGES_STORE, items, 300); if (typeof runImproveReconcile === 'function') runImproveReconcile(); }
   function publicChange(item){
     if(!item) return null;
-    const copy={...item};
+    const copy={...item, ...changeLifecycle.describeChange(item)};
     delete copy.stageRoot;
     return copy;
+  }
+  function refuseTransition(res,check){
+    return json(res,check.statusCode||409,{error:check.error,code:check.code||'INVALID_TRANSITION',currentStatus:check.currentStatus,allowedFromStatuses:check.allowedFromStatuses,allowedActions:check.allowedActions});
   }
   function cleanRelPath(value){
     const rel=String(value||'').replace(/\\/g,'/').replace(/^\/+/, '');
@@ -397,7 +401,7 @@ function createChanges(ctx) {
     try{return await stageChangeByIdUnlocked(changeId)}finally{stagingChangeIds.delete(changeId)}
   }
   async function stageChangeByIdUnlocked(changeId){
-    const items=changeStore();const i=items.findIndex(x=>x.id===changeId);if(i<0)throw new Error('Change not found');const c=items[i];if(!['planned','validation_failed','patch_failed'].includes(c.status))throw new Error(`Change cannot be staged from status ${c.status}`);const sourceRoot=c.target==='self'?SELF_APP_ROOT:safeWorkspacePath(c.root||'');const base=path.join(CHANGE_STAGE_ROOT,c.id);const stageRoot=path.join(base,c.target==='self'?'app':'workspace');fs.rmSync(base,{recursive:true,force:true});fs.mkdirSync(stageRoot,{recursive:true});if(c.target==='self')copyTree(sourceRoot,stageRoot);const diffs=[];
+    const items=changeStore();const i=items.findIndex(x=>x.id===changeId);if(i<0)throw new Error('Change not found');const c=items[i];const check=changeLifecycle.validateTransition(c,'stage');if(!check.ok)throw Object.assign(new Error(check.error),{statusCode:409,code:check.code,transition:check});const sourceRoot=c.target==='self'?SELF_APP_ROOT:safeWorkspacePath(c.root||'');const base=path.join(CHANGE_STAGE_ROOT,c.id);const stageRoot=path.join(base,c.target==='self'?'app':'workspace');fs.rmSync(base,{recursive:true,force:true});fs.mkdirSync(stageRoot,{recursive:true});if(c.target==='self')copyTree(sourceRoot,stageRoot);const diffs=[];
     try{
       for(const f of c.files||[]){const src=ensureInside(sourceRoot,f.path),dst=ensureInside(stageRoot,f.path);let before='';if(fs.existsSync(src)){before=fs.readFileSync(src,'utf8');if(c.target!=='self'){fs.mkdirSync(path.dirname(dst),{recursive:true});fs.copyFileSync(src,dst)}}else if(!f.operations.some(x=>x.type==='create'))throw new Error(`${f.path}: source file does not exist`);const after=applyOpsToText(before,f.operations,f.path);fs.mkdirSync(path.dirname(dst),{recursive:true});fs.writeFileSync(dst,after,'utf8');diffs.push({path:f.path,diff:simpleDiff(before,after),changed:before!==after})}
     }catch(e){c.status='patch_failed';c.updatedAt=nowIso();c.patchError=String(e.message||e);c.validation={passed:false,checks:[{name:'patch application',result:'FAIL',detail:c.patchError}]};saveChanges(items);throw e}
@@ -407,10 +411,10 @@ function createChanges(ctx) {
   async function apiChanges(req,res,urlObj){
     if(!requireFeature(res,13))return; const id=urlObj.searchParams.get('id'); const items=changeStore();
     if(id){const item=items.find(x=>x.id===id);if(!item)return json(res,404,{error:'Change not found'});return json(res,200,{item:publicChange(item)})}
-    json(res,200,{items:items.map(publicChange),pending:items.filter(x=>['planned','patch_failed','validation_failed','staged','awaiting_approval','approved','apply_requested'].includes(x.status)).length});
+    json(res,200,{items:items.map(publicChange),pending:items.filter(changeLifecycle.isLiveChange).length});
   }
   async function apiChangeCapabilities(req,res){
-    if(!requireFeature(res,17))return;json(res,200,{patchIntelligence:true,plannerTimeoutMs:ENGINEERING_MODEL_TIMEOUT_MS,retryPatchApplicationFailures:true,operations:['replace_function','insert_after_function','insert_after_text','replace_between_markers','replace_regex','replace','create'],validation:['javascript syntax','duplicate browser functions','duplicate HTML ids','DOM reference contract','runtime boundary checks','staged server health','image model discovery']});
+    if(!requireFeature(res,17))return;json(res,200,{patchIntelligence:true,plannerTimeoutMs:ENGINEERING_MODEL_TIMEOUT_MS,retryPatchApplicationFailures:true,operations:['replace_function','insert_after_function','insert_after_text','replace_between_markers','replace_regex','replace','create'],validation:['javascript syntax','duplicate browser functions','duplicate HTML ids','DOM reference contract','runtime boundary checks','staged server health','image model discovery'],lifecycle:changeLifecycle.capabilitiesSchema()});
   }
   // Plans a change request. With itemId, links that Improve item in the same transaction, before the save runs
   // reconcile, so the new change is never mistaken for an unlinked one.
@@ -431,11 +435,11 @@ function createChanges(ctx) {
   }
   async function apiChangeStage(req,res){
     if(!requireFeature(res,13))return;
-    try{const b=await readBody(req);const c=await stageChangeById(String(b.id||''));json(res,200,{item:publicChange(c)})}catch(e){storageError(res,e,400)}
+    try{const b=await readBody(req);const c=await stageChangeById(String(b.id||''));json(res,200,{item:publicChange(c)})}catch(e){if(e.transition)return refuseTransition(res,e.transition);storageError(res,e,400)}
   }
   async function apiChangeApprove(req,res){
     if(!requireFeature(res,13))return;
-    try{const b=await readBody(req);const decision=String(b.decision||'');if(!['approved','rejected'].includes(decision))return json(res,400,{error:'decision must be approved or rejected'});const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});const c=items[i];if(c.status!=='awaiting_approval')return json(res,409,{error:`Change is not awaiting approval (${c.status})`});decideChange(items,c,decision);json(res,200,{item:publicChange(c)})}catch(e){storageError(res,e,400)}
+    try{const b=await readBody(req);const decision=String(b.decision||'');if(!['approved','rejected'].includes(decision))return json(res,400,{error:'decision must be approved or rejected'});const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});const c=items[i];const check=changeLifecycle.validateTransition(c,decision==='approved'?'approve':'reject');if(!check.ok)return refuseTransition(res,check);decideChange(items,c,decision);json(res,200,{item:publicChange(c)})}catch(e){storageError(res,e,400)}
   }
   // Approving or rejecting a change, from Change requests or from its approval (Approvals page, run view, a notification):
   // the change and its approval move together.
@@ -444,12 +448,12 @@ function createChanges(ctx) {
   }
   async function apiChangeRequestApply(req,res){
     if(!requireFeature(res,13))return;
-    try{const b=await readBody(req);const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});const c=items[i];if(c.status!=='approved')return json(res,409,{error:`Change must be approved before apply (${c.status})`});if(c.target==='workspace'){const sourceRoot=safeWorkspacePath(c.root||'');const stageRoot=c.stageRoot;if(!stageRoot||!fs.existsSync(stageRoot))return json(res,409,{error:'Staged change is unavailable; stage it again'});const backups=[];for(const f of c.files){const src=ensureInside(stageRoot,f.path),dst=ensureInside(sourceRoot,f.path);fs.mkdirSync(path.dirname(dst),{recursive:true});if(fs.existsSync(dst)){const backup=`${dst}.localai-${Date.now()}.bak`;fs.copyFileSync(dst,backup);backups.push(workspaceRel(backup))}fs.copyFileSync(src,dst)}c.status='applied';c.appliedAt=nowIso();c.backups=backups;recordActivity('change','Workspace change applied',c.summary,{changeId:c.id,files:c.files.length});}
+    try{const b=await readBody(req);const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});const c=items[i];const check=changeLifecycle.validateTransition(c,'request_apply');if(!check.ok)return refuseTransition(res,check);if(c.target==='workspace'){const sourceRoot=safeWorkspacePath(c.root||'');const stageRoot=c.stageRoot;if(!stageRoot||!fs.existsSync(stageRoot))return json(res,409,{error:'Staged change is unavailable; stage it again'});const backups=[];for(const f of c.files){const src=ensureInside(stageRoot,f.path),dst=ensureInside(sourceRoot,f.path);fs.mkdirSync(path.dirname(dst),{recursive:true});if(fs.existsSync(dst)){const backup=`${dst}.localai-${Date.now()}.bak`;fs.copyFileSync(dst,backup);backups.push(workspaceRel(backup))}fs.copyFileSync(src,dst)}c.status='applied';c.appliedAt=nowIso();c.backups=backups;recordActivity('change','Workspace change applied',c.summary,{changeId:c.id,files:c.files.length});}
       else if(c.shipVia!=='pr'){markChangeForPr(c);}c.updatedAt=nowIso();saveChanges(items);const shipped=c.target==='self'?shipChangeAsPr(c):null;json(res,200,{item:publicChange(c),shipVia:c.target==='self'?'pr':'workspace',improveItemId:shipped?.id||null})}catch(e){storageError(res,e,400)}
   }
   async function apiChangeDeployResult(req,res){
     if(!requireFeature(res,13))return;
-    try{const b=await readBody(req);const status=String(b.status||'');if(!['applied','rolled_back','deploy_failed'].includes(status))return json(res,400,{error:'invalid deployment status'});const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});items[i].status=status;items[i].deploymentDetail=String(b.detail||'').slice(0,4000);items[i].updatedAt=nowIso();if(status==='applied')items[i].appliedAt=nowIso();saveChanges(items);recordActivity('change',status==='applied'?'Self-update applied':'Self-update rollback/failure',items[i].summary,{changeId:items[i].id,status});json(res,200,{item:publicChange(items[i])})}catch(e){storageError(res,e,400)}
+    try{const b=await readBody(req);const status=String(b.status||'');if(!changeLifecycle.DEPLOY_RESULT_STATES.includes(status))return json(res,400,{error:'invalid deployment status'});const items=changeStore();const i=items.findIndex(x=>x.id===b.id);if(i<0)return json(res,404,{error:'Change not found'});const check=changeLifecycle.validateTransition(items[i],'report_deploy_result',status);if(!check.ok)return refuseTransition(res,check);items[i].status=status;items[i].deploymentDetail=String(b.detail||'').slice(0,4000);items[i].updatedAt=nowIso();if(status==='applied')items[i].appliedAt=nowIso();saveChanges(items);recordActivity('change',status==='applied'?'Self-update applied':'Self-update rollback/failure',items[i].summary,{changeId:items[i].id,status});json(res,200,{item:publicChange(items[i])})}catch(e){storageError(res,e,400)}
   }
   // ===== END AUTONOMOUS ISSUE DETECTION =======================================
 
@@ -475,16 +479,7 @@ function createChanges(ctx) {
     if(!run.finalChangeId)return out;
     const change=changesById.get(run.finalChangeId);
     if(!change)return out;
-    const lifecycleMap={
-      awaiting_approval:'awaiting_approval',
-      approved:'approved',
-      apply_requested:'apply_requested',
-      applied:'applied',
-      rejected:'needs_attention',
-      deploy_failed:'needs_attention',
-      rolled_back:'needs_attention'
-    };
-    const effective=lifecycleMap[change.status];
+    const effective=changeLifecycle.engineeringRunStatus(change.status);
     if(!effective)return out;
     out.status=effective;
     out.changeStatus=change.status;
@@ -655,7 +650,7 @@ function createChanges(ctx) {
   // Claude wrote (runtime detail, file paths), so they stay here.
   const improveStay=f=>f.source==='idea'&&f.ownerTyped===true?'':'Problems Local AI or Claude wrote up stay on this PC';
   // Changes past approval are being shipped (a pull request for self changes); Improve must not retire them.
-  const IMPROVE_LOCKED_CHANGE=['approved','apply_requested'];
+  const IMPROVE_LOCKED_CHANGE=changeLifecycle.LOCKED_CHANGE_STATES;
   // Retires a change Improve no longer wants (rejected), and its pending approval with it.
   function improveRetireChange(changeId){
     storage.transaction(()=>{const items=changeStore(),i=items.findIndex(c=>c.id===changeId);if(i<0)return;const c=items[i];
@@ -715,7 +710,7 @@ function createChanges(ctx) {
       const where={backlog:'in the Backlog',inProgress:'in progress',shipped:'shipped',setAside:'set aside'}[stage];
       const refuse=()=>json(res,409,{error:`That isn't available for an item that is ${where}.`});
       if(['handToClaude','moveToTop','start'].includes(b.action)&&stage!=='backlog')return refuse();
-      if(b.action==='retry'&&!(live&&['patch_failed','validation_failed'].includes(change.status)))return json(res,409,{error:'Retry needs a change that failed.'});
+      if(b.action==='retry'&&!(live&&changeLifecycle.isFailedStage(change)))return json(res,409,{error:'Retry needs a change that failed.'});
       if(['defer','reject','backToBacklog'].includes(b.action)&&stage==='shipped')return refuse();
       if(['defer','reject'].includes(b.action)&&change&&live){
         if(IMPROVE_LOCKED_CHANGE.includes(change.status))return json(res,409,{error:'This change is already approved and being shipped as a pull request.'});
@@ -723,7 +718,7 @@ function createChanges(ctx) {
       }
       switch(b.action){
         case 'start':case 'retry':{
-          const failed=live&&['patch_failed','validation_failed'].includes(change.status);
+          const failed=live&&changeLifecycle.isFailedStage(change);
           if(live&&!(b.action==='retry'&&failed))return json(res,409,{error:'A change for this item is already running.'});
           if(failed)improveRetireChange(change.id);
           await planChange({request:improveChangeRequest(f),target:'self'},{itemId:f.id,stay:improveStay(f)});return json(res,200,{item:improveRead(f.id)});

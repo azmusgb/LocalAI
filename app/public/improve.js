@@ -10,7 +10,7 @@ const SOURCE={claude:'From Claude',signal:'Signal',idea:'Your idea'};
 const LABEL={high:'High',medium:'Medium',low:'Low'};
 const st={data:null,openId:'',sessions:[]}; // sessions: null when the board couldn't be read (unknown, not none)
 // A running change's state, in words: [label, badge tone].
-const CHANGE_STATE={planned:['Planning','neutral'],staged:['Testing','neutral'],awaiting_approval:['Waiting for your OK','attention'],patch_failed:['Needs a look','bad'],validation_failed:['Needs a look','bad'],approved:['Shipping','accent'],apply_requested:['Shipping','accent']};
+const CHANGE_STATE={planned:['Planning','neutral'],needs_context:['Needs context','attention'],staged:['Testing','neutral'],awaiting_approval:['Waiting for your OK','attention'],patch_failed:['Needs a look','bad'],validation_failed:['Needs a look','bad'],approved:['Shipping','accent'],apply_requested:['Shipping','accent'],deploy_failed:['Needs a look','bad'],rolled_back:['Needs a look','bad']};
 const failed=it=>['patch_failed','validation_failed'].includes(it.change?.status);
 const badge=([label,tone])=>`<span class="badge badge--${tone}">${esc(label)}</span>`;
 // Board sessions are cc-<first 8 of the Claude session id>; findings carry the full id.
