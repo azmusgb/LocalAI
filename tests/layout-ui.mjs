@@ -230,10 +230,11 @@ await check('320px: a Work row keeps at least 200px for its text', async () => {
 });
 
 // ---- Phone polish (critique §3.7): the iPad shell, the scrolled header, sheets that hold the page still ----
-async function device(name) {
+async function device(name, setup) {
   const context = await browser.newContext({ ...devices[name], serviceWorkers: 'block' });
   await context.addInitScript(() => { localStorage.setItem('localai.firstRun.done', '1'); });
   const page = await context.newPage();
+  if (setup) await setup(page);
   await page.goto(base + '/#home', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => typeof window.showView === 'function' && window.LocalAIShell && window.LocalAICommand);
   return { page, context };
@@ -283,7 +284,13 @@ await check('phone: the sticky header gets a hairline once the page scrolls, whe
 });
 
 await check('phone: an open sheet holds the page still (iOS scroll lock) and closing it returns to the same place', async () => {
-  const { page, context } = await device('iPhone 14');
+  // Stub Status connection fetches before initial page load so mount()'s Promise.allSettled finishes immediately on non-Docker hosts.
+  const { page, context } = await device('iPhone 14', async p => {
+    await p.route(u => u.pathname === '/api/status', r => r.fulfill({ json: { overall: 'HEALTHY', services: [] } }));
+    await p.route(u => u.pathname === '/api/gridcraft/health', r => r.fulfill({ json: { ok: false } }));
+    await p.route(u => u.pathname === '/api/artcraft/status', r => r.fulfill({ json: { ok: false } }));
+    await p.route(u => u.pathname === '/api/workshop/status', r => r.fulfill({ json: { online: false } }));
+  });
   await go(page, 'status');
   // Status checks its services on open; scroll only once that check has drawn its result, so nothing above the
   // fold changes size under the scroll position (Chrome's scroll anchoring would then move it a few pixels).

@@ -46,7 +46,7 @@ test('smooth scrolling asks prefers-reduced-motion first', () => {
 });
 
 test("the phone reserves the tab bar's height once (main), not again on body", () => {
-  // The tab bar's height is written as 78px since --mobile-nav-height went (L9's remainder).
+  // Phone navigation adapts via --shell-nav on main rather than duplicating padding on body (#689).
   assert.doesNotMatch(css, /body\{padding-bottom: ?calc\((var\(--mobile-nav-height\)|78px)/);
-  assert.match(css, /body\.ux-v3 main\{padding:0 13px calc\(92px \+ env\(safe-area-inset-bottom\)\)\}/);
+  assert.match(css, /body\.ux-v3 main\{padding:0 max\(var\(--ui-s-3\),env\(safe-area-inset-right\)\) var\(--shell-nav,env\(safe-area-inset-bottom\)\) max\(var\(--ui-s-3\),env\(safe-area-inset-left\)\)\}/);
 });
