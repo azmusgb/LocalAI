@@ -4,7 +4,7 @@
 // Moved from server.js unchanged (the server split: docs/superpowers/specs/2026-10-18-server-split-design.md). ctx holds
 // what this code uses from the rest of the server.
 function createQuality(ctx) {
-  const { APP_DIR, PUBLIC_DIR, SELF_APP_ROOT, addNotification, changeStore, duplicateHtmlIds, duplicateTopLevelFunctions, featureAtLeast, fs, generatePatchPlan, getStatusAndRecordTransition, json, makeId, nowIso, objectStore, path, prependRecord, publicChange, readBody, recordActivity, requireFeature, runImproveReconcile, runProcess, saveChanges, saveStore, storageError } = ctx;
+  const { APP_DIR, PUBLIC_DIR, SELF_APP_ROOT, addNotification, changeStore, duplicateHtmlIds, duplicateTopLevelFunctions, featureAtLeast, fs, generatePatchPlan, getStatusAndRecordTransition, json, makeId, nowIso, objectStore, path, prependRecord, publicChange, readBody, recordActivity, requireFeature, researchOutcomes, runImproveReconcile, runProcess, saveChanges, saveStore, storageError } = ctx;
   // ===== END CHANGE INTELLIGENCE =============================================
 
 
@@ -74,12 +74,31 @@ function createQuality(ctx) {
     if(items.some(x=>x.key===key&&x.status==='ignored'&&seenAt<=issueClosedAt(x)))return null;
     item={id:makeId('issue'),key,kind:spec.kind||'quality',name:String(spec.name||'Issue').slice(0,500),detail:String(spec.detail||'').slice(0,5000),severity:spec.severity||'medium',status:'open',occurrences:1,createdAt:nowIso(),updatedAt:nowIso(),lastSeenAt:seenAt,lastEventAt:seenAt,changeId:null};items.unshift(item);return item;
   }
+  // Records deterministic defect-detection inputs (section 11.8): static Tier 0 check failures as flagged defects,
+  // high-severity browser runtime errors as missed defects (excluding live availability and meta runtime-summary checks).
+  const NON_DEFECT_CHECKS = new Set(['service health', 'browser runtime 24h']);
+  function recordDefectOutcome(issue, flaggedByCheck, checkName) {
+    if (typeof researchOutcomes?.recordDefect !== 'function' || !issue?.id || issue.defectRecorded) return;
+    try {
+      researchOutcomes.recordDefect({
+        defectId: issue.id,
+        source: 'confirmed',
+        flaggedByCheck: !!flaggedByCheck,
+        check: String(checkName || issue.kind || '').slice(0, 80),
+        note: String(issue.name || '').slice(0, 300),
+        by: 'code'
+      });
+      issue.defectRecorded = true;
+    } catch (e) {
+      console.warn?.(`Research defect outcome skipped for ${issue.id}:`, e?.message || e);
+    }
+  }
   async function detectIssues(){
     const scan=await runQualityScan();const items=issueStore();const seen=[];
-    for(const c of scan.checks.filter(x=>x.result==='FAIL')){const sev=/service health|syntax|duplicate|DOM/.test(c.name)?'high':'medium';const item=upsertIssue(items,{kind:'quality-check',name:c.name,detail:c.detail,severity:sev});if(item)seen.push(item.id)}
+    for(const c of scan.checks.filter(x=>x.result==='FAIL')){const sev=/service health|syntax|duplicate|DOM/.test(c.name)?'high':'medium';const item=upsertIssue(items,{kind:'quality-check',name:c.name,detail:c.detail,severity:sev});if(item){seen.push(item.id);if(!NON_DEFECT_CHECKS.has(c.name))recordDefectOutcome(item,true,c.name)}}
     const recent=qualityEventStore().filter(x=>Date.now()-new Date(x.createdAt).getTime()<24*60*60*1000&&x.severity==='high').slice(0,50);
     // Oldest first, so each event is compared with the ones counted before it.
-    for(const e of [...recent].reverse()){const item=upsertIssue(items,{kind:'browser-runtime',name:e.message.slice(0,220),detail:`${e.source||''}${e.line?`:${e.line}`:''}\n${e.stack||''}`.trim(),severity:'high',seenAt:e.createdAt});if(item)seen.push(item.id)}
+    for(const e of [...recent].reverse()){const item=upsertIssue(items,{kind:'browser-runtime',name:e.message.slice(0,220),detail:`${e.source||''}${e.line?`:${e.line}`:''}\n${e.stack||''}`.trim(),severity:'high',seenAt:e.createdAt});if(item){seen.push(item.id);recordDefectOutcome(item,false,'browser-runtime')}}
     for(const item of items){if(item.kind==='quality-check'&&item.status==='open'&&!seen.includes(item.id)){item.status='resolved';item.autoResolvedAt=nowIso();item.updatedAt=nowIso()}}
     saveIssues(items);runImproveReconcile();return {scan,items:items.slice(0,200),detected:seen.length,open:items.filter(x=>x.status==='open').length};
   }
