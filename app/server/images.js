@@ -260,6 +260,7 @@ function createImages(ctx, timing = {}) {
   let imageJobsActive = 0;
   async function apiGenerateImage(req, res) {
     let execution = null;
+    let countedImageJob = false;
     let tookGpu = false;
     let releaseGpuReservation = null;
     try {
@@ -348,7 +349,7 @@ function createImages(ctx, timing = {}) {
           throw err;
         }
       }
-      imageJobsActive++; tookGpu = true;
+      imageJobsActive++; countedImageJob = true;
       if (!ollamaUnavailable && typeof unloadResidentModels === 'function') {
         const handoff = await unloadResidentModels({
           fetch: fetchWithTimeout,
@@ -378,6 +379,8 @@ function createImages(ctx, timing = {}) {
       } else if (!ollamaUnavailable && exclusiveGpu && typeof unloadTextModel === 'function') {
         await unloadTextModel({ url: OLLAMA_URL, model: MODEL });
       }
+      // Mark GPU taken only after resident models were released cleanly so a refused handoff never warms text back up.
+      tookGpu = true;
 
       let prompt = fromPreview?.meta?.improvedPrompt || original;
       if (enhance) {
@@ -447,7 +450,8 @@ function createImages(ctx, timing = {}) {
     }
     finally {
       try { releaseGpuReservation?.(); } catch {}
-      if (tookGpu && --imageJobsActive === 0 && !(modelUsageTracker?.activeCount?.() > 0) && !(modelUsageTracker?.isGpuReserved?.())) warmText();
+      const remaining = countedImageJob ? --imageJobsActive : imageJobsActive;
+      if (tookGpu && remaining === 0 && !(modelUsageTracker?.activeCount?.() > 0) && !(modelUsageTracker?.isGpuReserved?.())) warmText();
     }
   }
   async function apiImageView(req, res, urlObj) {

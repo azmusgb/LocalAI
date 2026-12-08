@@ -164,3 +164,142 @@ test('API exposes lifecycle schema, additive allowedActions, structured 409 erro
   assert.equal(runsById.get('legacy-engineering:eng-ctx')?.status, 'failed');
   assert.equal(runsById.get('legacy-engineering:eng-rb')?.status, 'failed');
 });
+
+test('RunLedger enforces non-terminal transition matrix and attaches allowedActions', () => {
+  const { RunLedger, canTransition, allowedRunActions } = require('../app/run-ledger');
+  assert.equal(canTransition('queued', 'streaming'), true);
+  assert.equal(canTransition('streaming', 'queued'), false);
+  assert.equal(canTransition('completed', 'failed'), false);
+
+  const mem = new Map();
+  const storage = {
+    readSetting: (k, fb) => (mem.has(k) ? JSON.parse(mem.get(k)) : fb),
+    writeSetting: (k, v) => mem.set(k, JSON.stringify(v)),
+    deleteSetting: k => mem.delete(k),
+    listSettings: () => [],
+    pruneSettings: () => 0
+  };
+  const ledger = new RunLedger({ storage });
+  const run = ledger.create({
+    type: 'chat',
+    title: 'Active chat',
+    cancellable: true,
+    retryRequest: { path: '/api/chat', body: { messages: [{ role: 'user', content: 'hi' }] } }
+  });
+  assert.deepEqual(run.allowedActions.map(a => a.action), ['cancel']);
+
+  const streaming = ledger.stream(run.id);
+  assert.throws(
+    () => ledger.update(run.id, { status: 'queued' }),
+    err => err.code === 'INVALID_TRANSITION' && err.statusCode === 409 && err.fromStatus === 'streaming'
+  );
+  assert.deepEqual(allowedRunActions(streaming).map(a => a.action), ['cancel']);
+
+  const done = ledger.complete(run.id, { summary: 'ok' });
+  assert.deepEqual(done.allowedActions.map(a => a.action), ['retry']);
+
+  const cancelledRun = ledger.create({ type: 'chat', title: 'Stop', cancellable: true });
+  const stopped = ledger.cancel(cancelledRun.id, 'User stopped');
+  assert.deepEqual(stopped.allowedActions, []);
+});
+
+test('POST /api/runs/cancel and /api/runs/retry return structured 409 INVALID_TRANSITION guidance', { timeout: 30000 }, async t => {
+  const { RunLedger } = require('../app/run-ledger');
+  const at = '2026-10-15T20:00:00.000Z';
+  let completedRunId = '';
+  let activeRunId = '';
+  const base = await startServer(t, {
+    seed: s => {
+      s.put('agentRuns', { id: 'ag-1', goal: 'Test agent', status: 'complete', answer: 'ok', createdAt: at, updatedAt: at }, 0);
+      const ledger = new RunLedger({ storage: s });
+      const r1 = ledger.create({
+        type: 'chat',
+        title: 'Done run',
+        cancellable: true,
+        retryRequest: { path: '/api/chat', body: { messages: [{ role: 'user', content: 'hi' }] } }
+      });
+      ledger.complete(r1.id, { summary: 'done' });
+      completedRunId = r1.id;
+      const r2 = ledger.create({ type: 'engineering', title: 'Waiting approval' });
+      ledger.update(r2.id, { status: 'awaiting_approval' });
+      activeRunId = r2.id;
+    }
+  });
+
+  const runsBefore = await (await fetch(base + '/api/runs')).json();
+  const legacyAgent = runsBefore.items.find(r => r.id === 'legacy-agent:ag-1');
+  assert.deepEqual(legacyAgent.allowedActions.map(a => a.action), ['retry']);
+
+  const badRetry = await post(base, '/api/runs/retry', { id: activeRunId });
+  assert.equal(badRetry.status, 409);
+  assert.equal(badRetry.body.code, 'INVALID_TRANSITION');
+  assert.equal(badRetry.body.currentStatus, 'awaiting_approval');
+  assert.deepEqual(badRetry.body.allowedActions, []);
+
+  const cancelDone = await post(base, '/api/runs/cancel', { id: completedRunId });
+  assert.equal(cancelDone.status, 409);
+  assert.equal(cancelDone.body.code, 'INVALID_TRANSITION');
+  assert.equal(cancelDone.body.currentStatus, 'completed');
+  assert.deepEqual(cancelDone.body.allowedActions.map(a => a.action), ['retry']);
+});
+
+test('images GPU handoff never triggers warmText when unloadResidentModels fails', async t => {
+  const { createImages } = require('../app/server/images');
+  const { unloadResidentModels, createModelUsageTracker } = require('../app/text-context');
+  const { RunLedger } = require('../app/run-ledger');
+  const imageEngines = require('../app/image-engines');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-img-sm-'));
+  const storage = new Storage({ dataDir: dir });
+  const runLedger = new RunLedger({ storage });
+  t.after(() => { storage.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  let warmCalls = 0;
+  const fakeFetch = async (url, opts = {}) => {
+    if (url.endsWith('/api/ps')) {
+      return { ok: true, status: 200, json: async () => ({ models: [{ name: 'qwen3.5:4b', model: 'qwen3.5:4b' }] }) };
+    }
+    if (url.endsWith('/api/generate')) {
+      return { ok: false, status: 500, json: async () => ({}) };
+    }
+    if (url.includes('/object_info/CheckpointLoaderSimple')) {
+      return { ok: true, status: 200, json: async () => ({ CheckpointLoaderSimple: { input: { required: { ckpt_name: [['sdxl.safetensors']] } } } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+
+  const images = createImages({
+    COMFY_URL: 'http://comfy.test',
+    IMAGE_ESTIMATES: {},
+    IMAGE_PROMPT_MODEL: 'qwen3.5:4b',
+    MODEL: 'qwen3.5:4b',
+    OLLAMA_URL: 'http://ollama.test',
+    URL,
+    buildImageModelCatalog: () => ({ models: [], families: [], defaultCheckpoint: 'sdxl.safetensors' }),
+    cleanRunId: () => null,
+    comfyOptions: v => (Array.isArray(v) && Array.isArray(v[0]) ? v[0] : []),
+    fetchWithTimeout: fakeFetch,
+    getCheckpointNames: async () => ['sdxl.safetensors'],
+    imageEngines,
+    json: (res, code, body) => { res.statusCode = code; res.body = body; },
+    modelFetchWithTimeout: fakeFetch,
+    readBody: async req => req.body,
+    recordActivity: () => {},
+    recordArtifact: () => ({ id: 'a-1' }),
+    runLedger,
+    titleFromText: s => s,
+    unloadTextModel: () => {},
+    unloadResidentModels,
+    warmTextModel: () => { warmCalls++; },
+    modelUsageTracker: createModelUsageTracker(),
+    checkExternalGpuBusy: async () => ({ busy: false, ollamaUnavailable: false }),
+    exclusiveGpu: true
+  });
+
+  const res = { statusCode: 0, body: null };
+  await images.apiGenerateImage({ body: { prompt: 'A cat', checkpoint: 'sdxl.safetensors', enhance: false } }, res);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.body.code, 'GPU_UNLOAD_FAILED');
+  assert.equal(warmCalls, 0, 'warmTextModel must not fire when unloadResidentModels aborted handoff');
+  assert.equal(images.isImageActive(), false, 'imageJobsActive decremented cleanly in finally');
+});

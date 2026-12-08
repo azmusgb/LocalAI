@@ -6,8 +6,47 @@ const RUN_KEY_PREFIX = 'unified-run/';
 const MAX_RUNS = 250;
 const MAX_EVENTS = 120;
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
-const STATUSES = new Set(['queued', 'running', 'streaming', 'awaiting_approval', 'completed', 'failed', 'cancelled']);
+const ACTIVE_STATUSES = Object.freeze(['queued', 'running', 'streaming', 'awaiting_approval']);
+const STATUSES = new Set([...ACTIVE_STATUSES, ...TERMINAL]);
 const INTERRUPTIBLE = new Set(['queued', 'running', 'streaming']);
+const TRANSITIONS = Object.freeze({
+  queued: Object.freeze(['queued', 'running', 'streaming', 'awaiting_approval', 'completed', 'failed', 'cancelled']),
+  running: Object.freeze(['running', 'streaming', 'awaiting_approval', 'completed', 'failed', 'cancelled']),
+  streaming: Object.freeze(['streaming', 'running', 'awaiting_approval', 'completed', 'failed', 'cancelled']),
+  awaiting_approval: Object.freeze(['awaiting_approval', 'running', 'completed', 'failed', 'cancelled']),
+  completed: Object.freeze(['completed']),
+  failed: Object.freeze(['failed']),
+  cancelled: Object.freeze(['cancelled'])
+});
+
+function canTransition(fromStatus, toStatus) {
+  return Boolean(Object.hasOwn(TRANSITIONS, fromStatus) && TRANSITIONS[fromStatus].includes(toStatus));
+}
+
+function allowedRunActions(run) {
+  if (!run || !run.id) return [];
+  const actions = [];
+  if (ACTIVE_STATUSES.includes(run.status) && run.cancellable) {
+    actions.push({
+      action: 'cancel',
+      label: 'Cancel run',
+      method: 'POST',
+      path: '/api/runs/cancel',
+      bodyHint: { id: run.id }
+    });
+  }
+  const canRetry = TERMINAL.has(run.status) && run.status !== 'cancelled' && Boolean(run.retryable || run.retryRequest);
+  if (canRetry) {
+    actions.push({
+      action: 'retry',
+      label: 'Try again',
+      method: 'POST',
+      path: '/api/runs/retry',
+      bodyHint: { id: run.id }
+    });
+  }
+  return actions;
+}
 
 function nowIso() { return new Date().toISOString(); }
 // Ids sort by creation (they are also the storage key order): a zero-padded sequence breaks ties
@@ -48,9 +87,11 @@ function boundedOutput(value) {
 function publicRun(run) {
   if (!run) return null;
   const { retryRequest, ...safe } = run;
+  const retryable = !!retryRequest && TERMINAL.has(run.status) && run.status !== 'cancelled';
   return {
     ...safe,
-    retryable: !!retryRequest && TERMINAL.has(run.status) && run.status !== 'cancelled'
+    retryable,
+    allowedActions: allowedRunActions({ ...safe, retryable })
   };
 }
 
@@ -179,6 +220,15 @@ class RunLedger {
     const previousStatus = run.status;
     const nextStatus = patch.status || run.status;
     if (!STATUSES.has(nextStatus)) throw new TypeError(`Invalid run status: ${nextStatus}`);
+    if (patch.status && !canTransition(previousStatus, nextStatus)) {
+      throw Object.assign(new RangeError(`Invalid run transition: ${previousStatus} -> ${nextStatus}`), {
+        statusCode: 409,
+        code: 'INVALID_TRANSITION',
+        fromStatus: previousStatus,
+        toStatus: nextStatus,
+        allowedStatuses: TRANSITIONS[previousStatus] || []
+      });
+    }
     const at = nowIso();
     const safePatch = { ...patch };
     if (Object.hasOwn(safePatch, 'output')) safePatch.output = boundedOutput(safePatch.output);
@@ -258,4 +308,4 @@ class RunLedger {
   }
 }
 
-module.exports = { RunLedger, RUN_LEDGER_KEY, RUN_KEY_PREFIX, TERMINAL, STATUSES, publicRun, isKept, cleanId };
+module.exports = { RunLedger, RUN_LEDGER_KEY, RUN_KEY_PREFIX, TERMINAL, ACTIVE_STATUSES, STATUSES, TRANSITIONS, canTransition, allowedRunActions, publicRun, isKept, cleanId };
