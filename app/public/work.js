@@ -131,7 +131,11 @@ function paint(){
   return;
  }
  const y=window.scrollY;st.rows.clear();box.textContent='';
- if(!list.length){box.innerHTML='<div class="state-empty empty-state"><div class="empty-state__title">Nothing matches</div><div>Try another filter or search.</div></div>'}
+ if(!list.length){
+  box.innerHTML=`<div class="state-empty empty-state"><div class="empty-state__title">Nothing matches</div><div>Try another filter or search.</div><div class="empty-state__actions">${st.query.trim()?'<button type="button" class="btn-outline" id="workClearSearch">Clear search</button>':''}${st.kind!=='all'?'<button type="button" class="btn-outline" id="workClearKind">Show all</button>':''}</div></div>`;
+  const clr=$('workClearSearch');if(clr)clr.onclick=()=>{st.query='';$('workSearch').value='';paint();$('workSearch').focus()};
+  const allBtn=$('workClearKind');if(allBtn)allBtn.onclick=()=>setKind('all');
+ }
  by.forEach((g,i)=>{
   if(!g.length)return;
   const sec=document.createElement('section'),h=document.createElement('h2'),grp=document.createElement('div');

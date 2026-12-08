@@ -443,8 +443,9 @@
       else if (run.status === 'failed') slot.appendChild(h('p', 'muted', 'No answer: it stopped before one was written (the reason is above).'));
       else if (run.output?.truncated) slot.appendChild(h('p', 'muted', 'This answer was too long to keep here.'));
       else slot.appendChild(h('p', 'muted', 'No answer was written.'));
-      // Failed, or its source wasn't answering: ask again.
-      if ((run.status === 'failed' || (run.status === 'completed' && o.unread)) && run.input?.prompt) tryAgain(run, slot);
+      // Failed, or its source wasn't answering (or marked retryable): ask again.
+      const canRetry = Array.isArray(run.allowedActions) ? run.allowedActions.some(a => a.action === 'retry') : ((run.status === 'failed' || (run.status === 'completed' && o.unread)) && run.input?.prompt);
+      if (canRetry || ((run.status === 'failed' || (run.status === 'completed' && o.unread)) && run.input?.prompt)) tryAgain(run, slot);
       if (cites.length) {
         slot.appendChild(h('h3', '', 'Cited'));
         const ol = h('ol', 'ui-rows past-work__cites');
@@ -548,7 +549,8 @@
     if (!id || !M || !world) {
       const text = run.output ? (typeof run.output === 'string' ? run.output : JSON.stringify(run.output, null, 2)) : '';
       RB.release(); slot.append(h('h3', '', 'Output'));
-      if (text) slot.append(h('pre', 'run-output', text)); else slot.append(h('div', 'muted', run.status === 'running' || run.status === 'queued' ? 'The mission is getting started…' : 'No output.'));
+      if (run.status === 'failed' && run.error) { const err = h('p', 'ui-notice ui-notice--bad', run.error); err.setAttribute('role', 'status'); slot.append(err); }
+      if (text) slot.append(h('pre', 'run-output', text)); else if (!(run.status === 'failed' && run.error)) slot.append(h('div', 'muted', run.status === 'running' || run.status === 'queued' ? 'The mission is getting started…' : 'No output.'));
       return;
     }
     RB.mount(slot, ctx => {

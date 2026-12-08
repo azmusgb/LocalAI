@@ -11,6 +11,23 @@ const LABEL={high:'High',medium:'Medium',low:'Low'};
 const st={data:null,openId:'',sessions:[]}; // sessions: null when the board couldn't be read (unknown, not none)
 // A running change's state, in words: [label, badge tone].
 const CHANGE_STATE={planned:['Planning','neutral'],needs_context:['Needs context','attention'],staged:['Testing','neutral'],awaiting_approval:['Waiting for your OK','attention'],patch_failed:['Needs a look','bad'],validation_failed:['Needs a look','bad'],approved:['Shipping','accent'],apply_requested:['Shipping','accent'],deploy_failed:['Needs a look','bad'],rolled_back:['Needs a look','bad']};
+const STEP_LABELS=['Plan','Test','Review','Ship'];
+function changeStepper(c){
+ if(!c)return '';
+ const s=c.status,err=s==='needs_context'?0:['patch_failed','validation_failed'].includes(s)?1:s==='rejected'?2:['deploy_failed','rolled_back'].includes(s)?3:-1;
+ const now=err>=0?err:s==='planned'||s==='staged'?1:s==='awaiting_approval'?2:s==='approved'||s==='apply_requested'?3:s==='applied'?4:0;
+ return `<ol class="improve-steps" aria-label="Change progress">${STEP_LABELS.map((l,i)=>`<li class="improve-step ${i===err?'is-bad':i<now?'is-done':i===now?'is-now':''}">${l}</li>`).join('')}</ol>`;
+}
+async function loadFailDiag(id,cid,box){
+ if(!cid||!box)return;
+ try{
+  const c=(await root.LocalAIUI.fetchJson('/api/changes?id='+encodeURIComponent(cid),{cache:'no-store'})).item;
+  if(st.openId!==id||!box.isConnected)return;
+  const fails=(c?.validation?.checks||[]).filter(x=>x.result==='FAIL').map(x=>`${x.name}: ${x.detail||'failed'}`);
+  const msg=c?.patchError||fails.join('\n')||c?.deploymentDetail||'Could not load details.';
+  box.textContent=msg;
+ }catch{if(st.openId===id&&box.isConnected)box.remove()}
+}
 const failed=it=>['patch_failed','validation_failed'].includes(it.change?.status);
 const badge=([label,tone])=>`<span class="badge badge--${tone}">${esc(label)}</span>`;
 // Board sessions are cc-<first 8 of the Claude session id>; findings carry the full id.
@@ -139,7 +156,8 @@ function openItem(id){
  const it=(st.data?.items||[]).find(i=>i.id===id);const d=$('improveItemSheet');if(!it||!d)return;st.openId=id;
  $('improveItemTitle').textContent=plain(it.title);
  $('improveItemBody').innerHTML=`<p class="list-row__sub">${sev(it.severity)} ${SOURCE[it.source]||''}${it.handedToClaude?' · Handed to Claude':''}</p>`+
-  (it.summary?`<p>${esc(it.summary)}</p>`:'')+(it.fix?`<p><strong>Suggested fix:</strong> ${esc(it.fix)}</p>`:'')+(it.file?`<p><code>${esc(it.file)}</code></p>`:'')+(it.stage==='backlog'?`<label class="improve-note" for="improveItemNote">Note for Claude</label><textarea id="improveItemNote" rows="2" maxlength="1000">${esc(it.decisionNote||'')}</textarea><button type="button" class="btn-outline" id="improveItemNoteSave">Save note</button>`:it.decisionNote?`<p class="list-row__sub">${esc(it.decisionNote)}</p>`:'')+(it.stage==='inProgress'&&it.change?`<p>${badge(CHANGE_STATE[it.change.status]||['Working','neutral'])}${['approved','apply_requested'].includes(it.change.status)?' Claude ships it as a pull request.':''}</p>`:'');
+  (it.summary?`<p>${esc(it.summary)}</p>`:'')+(it.fix?`<p><strong>Suggested fix:</strong> ${esc(it.fix)}</p>`:'')+(it.file?`<p><code>${esc(it.file)}</code></p>`:'')+(it.stage==='backlog'?`<label class="improve-note" for="improveItemNote">Note for Claude</label><textarea id="improveItemNote" rows="2" maxlength="1000">${esc(it.decisionNote||'')}</textarea><button type="button" class="btn-outline" id="improveItemNoteSave">Save note</button>`:it.decisionNote?`<p class="list-row__sub">${esc(it.decisionNote)}</p>`:'')+(it.stage==='inProgress'&&it.change?changeStepper(it.change)+`<p>${badge(CHANGE_STATE[it.change.status]||['Working','neutral'])}${['approved','apply_requested'].includes(it.change.status)?' Claude ships it as a pull request.':''}</p>`+(failed(it)?'<div class="ui-notice ui-notice--bad improve-diag" role="status">Checking what failed…</div>':''):'');
+ if(it.stage==='inProgress'&&failed(it))loadFailDiag(it.id,it.change?.id,$('improveItemBody').querySelector('.improve-diag'));
  // In progress offers the change's next step: test it, approve it, or retry it. Once approved it is Claude's to ship.
  const c=it.change,locked=['approved','apply_requested'].includes(c?.status);
  const next=!c?[]:failed(it)?[['retry','Retry','btn-primary']]:c.status==='planned'?[['stage','Test the change','btn-primary']]:c.status==='awaiting_approval'?[['approve','Approve','btn-primary']]:[];
