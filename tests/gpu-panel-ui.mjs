@@ -53,6 +53,12 @@ async function openModels({ viewport = { width: 1280, height: 900 }, first = rea
     gpu.answer = typeof body === 'function' ? body : route => route.fulfill({ json: body });
     await page.evaluate(() => window.LocalAIGpu.refresh());
   };
+  if (clock) {
+    // Freeze fake time after initial load and anchor the 5s polling interval at this exact paused timestamp.
+    await page.clock.pauseAt(await page.evaluate(() => Date.now()));
+    gpu.reads = 0;
+    await show(first);
+  }
   const text = () => page.locator('#gpuPanel').innerText();
   const clockText = (value, seconds = false) => page.evaluate(([v, s]) => window.LocalAIGpu.clock(v, s), [value, seconds]);
   return { page, context, gpu, show, text, clockText, errors };
@@ -391,6 +397,7 @@ await check('polling stops when the Models page is left, and a failed read is no
     assert.equal(m.gpu.reads, left, 'no reads while another page shows');
     m.gpu.answer = route => route.fulfill({ json: reading() });
     await m.page.evaluate(() => window.showView('models'));
+    await m.page.clock.runFor(10);
     await m.page.waitForFunction(() => document.getElementById('gpuLamp').textContent === 'Idle');
     assert.equal(m.gpu.reads, left + 1, 'coming back reads once');
   } finally { await m.context.close(); }
