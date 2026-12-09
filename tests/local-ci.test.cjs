@@ -208,6 +208,27 @@ test('ship moves release only to a merge commit whose tree is the one it tested'
   assert.deepEqual(releaseDecision({ base: 'feat/x', testedTree: a, mergedTree: a }), { advance: false, reason: 'the PR merged into feat/x, not main' });
 });
 
+test('ship with defaults moves release on origin (unchanged)', async () => {
+  const { releaseTarget } = await lib();
+  assert.deepEqual(releaseTarget({}), { remote: 'origin', branch: 'release' });
+  assert.deepEqual(releaseTarget({ PATH: '/bin' }), { remote: 'origin', branch: 'release' });
+});
+
+test('ship honours LOCALAI_RELEASE_BRANCH and LOCALAI_RELEASE_REMOTE', async () => {
+  const { releaseTarget } = await lib();
+  assert.deepEqual(releaseTarget({ LOCALAI_RELEASE_REMOTE: 'home', LOCALAI_RELEASE_BRANCH: 'deploy/localai' }), { remote: 'home', branch: 'deploy/localai' });
+  assert.deepEqual(releaseTarget({ LOCALAI_RELEASE_BRANCH: 'deploy/localai' }), { remote: 'origin', branch: 'deploy/localai' });
+  assert.deepEqual(releaseTarget({ LOCALAI_RELEASE_REMOTE: 'home' }), { remote: 'home', branch: 'release' });
+});
+
+test('a bad LOCALAI_RELEASE_REMOTE or LOCALAI_RELEASE_BRANCH fails loudly, never falls back', async () => {
+  const { releaseTarget } = await lib();
+  for (const v of ['', ' ', 'a b', '-x', '--force', 'a\tb', 'a\nb']) {
+    assert.throws(() => releaseTarget({ LOCALAI_RELEASE_BRANCH: v }), /LOCALAI_RELEASE_BRANCH must be a non-empty name/, JSON.stringify(v));
+    assert.throws(() => releaseTarget({ LOCALAI_RELEASE_REMOTE: v }), /LOCALAI_RELEASE_REMOTE must be a non-empty name/, JSON.stringify(v));
+  }
+});
+
 // A PR merged on GitHub without ship lands on main untested and never deploys; the next ship tests and releases it
 // along with its own PR, and says so first, so a red run isn't blamed on the wrong PR.
 test('mergedPrs reads the PR merges on main that release does not have yet, oldest first', async () => {

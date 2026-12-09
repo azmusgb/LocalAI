@@ -54,6 +54,37 @@ test('a queued report is sent with the key and leaves the outbox empty', { skip:
   } finally { h.server.close(); }
 });
 
+test('report carries monorepo_commit when given', { skip: !pwsh && 'needs pwsh' }, async () => {
+  const dir = tmp(); const h = await hub([200]);
+  try {
+    const r = await run(['-Action', 'Queue', '-Commit', A, '-Result', 'deployed', '-MonorepoCommit', B], { dir, url: h.url });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(h.got[0].body.monorepo_commit, B);
+  } finally { h.server.close(); }
+});
+
+test('report omits monorepo_commit as null when not given', { skip: !pwsh && 'needs pwsh' }, async () => {
+  const dir = tmp(); const h = await hub([200]);
+  try {
+    const r = await run(['-Action', 'Queue', '-Commit', A, '-Result', 'deployed'], { dir, url: h.url });
+    assert.equal(r.code, 0, r.out);
+    assert.ok('monorepo_commit' in h.got[0].body, 'the field is present');
+    assert.equal(h.got[0].body.monorepo_commit, null);
+  } finally { h.server.close(); }
+});
+
+test('report rejects a malformed MonorepoCommit and queues nothing', { skip: !pwsh && 'needs pwsh' }, async () => {
+  const dir = tmp(); const h = await hub([200]);
+  try {
+    for (const bad of ['abc1234', 'A'.repeat(40), 'g'.repeat(40), B + 'b']) {
+      const r = await run(['-Action', 'Queue', '-Commit', A, '-Result', 'deployed', '-MonorepoCommit', bad], { dir, url: h.url });
+      assert.match(r.out, /MonorepoCommit must be 40 lowercase hex/, bad);
+    }
+    assert.equal(h.got.length, 0);
+    assert.deepEqual(outbox(dir), []);
+  } finally { h.server.close(); }
+});
+
 test('Pi Hub down: the report waits, and the next run sends the outbox oldest first', { skip: !pwsh && 'needs pwsh' }, async () => {
   const dir = tmp(); const h = await hub([503, 503]);
   try {

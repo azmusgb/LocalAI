@@ -122,6 +122,18 @@ export function recheckOutcome({ base = 'main', conflict = false, failedSteps = 
 // commit, when that commit holds exactly the tree ship just tested. A commit pushed straight to main, or merged on
 // GitHub without ship, never reaches it. Returns whether to move release and, when not, why.
 export const RELEASE_BRANCH = 'release';
+// Where ship fetches and moves it: LOCALAI_RELEASE_REMOTE (default origin) and LOCALAI_RELEASE_BRANCH (default release).
+// After the one-repo move that is the `home` remote's deploy/localai. A set value that is empty, has whitespace or
+// starts with `-` throws: ship must never quietly fall back to another branch.
+export function releaseTarget(env = {}) {
+  const pick = (name, fallback) => {
+    const v = env[name];
+    if (v === undefined) return fallback;
+    if (typeof v !== 'string' || !/^[^\s-]\S*$/.test(v)) throw new Error(`${name} must be a non-empty name with no whitespace and no leading '-' (got ${JSON.stringify(v)})`);
+    return v;
+  };
+  return { remote: pick('LOCALAI_RELEASE_REMOTE', 'origin'), branch: pick('LOCALAI_RELEASE_BRANCH', RELEASE_BRANCH) };
+}
 // Only a PR into main may move release (a PR into another branch merges there, not into what main ships). The push is
 // a plain fast-forward, so git itself refuses a release commit that doesn't descend from the current one.
 export function releaseDecision({ base = 'main', testedTree, mergedTree }) {
