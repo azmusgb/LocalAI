@@ -5,7 +5,7 @@
 // passed in as `at`. Spec: docs/superpowers/specs/2026-10-15-improve-design.md.
 
 const crypto = require('node:crypto');
-const { defuse } = require('./untrusted');
+const { defuse } = require('./text-repair');
 const { LIVE_CHANGE_STATES } = require('./change-lifecycle');
 
 // A change in one of these states is still being worked on, so its item is In progress.
@@ -197,4 +197,15 @@ function reconcile({ items = [], changes = [], signals = [], release = null, sta
   return { upserts };
 }
 
-module.exports = { LIVE_CHANGE, HANDOFF_FROM, REQUEST_OPEN, REQUEST_CLOSE, changeTitle, plainTitle, stageOf, shouldPromote, signalItemId, promoteSignal, ideaItem, recentDuplicate, moveToTopBoost, handToClaude, handoffItem, researchItem, reconcile };
+// Text the owner reads, in sentences. The raw details (elapsed ms, abort flags, codes) go to the server log instead.
+function plannerError({ aborted, timeoutMs, code, message }) {
+  if (aborted) return `The planning model didn't finish within ${Math.round(timeoutMs / 60000)} minutes, so this attempt was stopped.`;
+  return `Couldn't reach the planning model (${code || String(message || 'no response')}). Check that Ollama is running, then try again.`;
+}
+
+// What a change approval is called in the Inbox: what it does, never its id.
+function approvalTitle(change) {
+  return `Apply change: ${changeTitle(change)}`;
+}
+
+module.exports = { LIVE_CHANGE, HANDOFF_FROM, REQUEST_OPEN, REQUEST_CLOSE, changeTitle, plainTitle, plannerError, approvalTitle, stageOf, shouldPromote, signalItemId, promoteSignal, ideaItem, recentDuplicate, moveToTopBoost, handToClaude, handoffItem, researchItem, reconcile };

@@ -4,7 +4,7 @@
 // Extracts structured findings from documents with strict verbatim quote validation.
 // All documents are wrapped inside untrusted blocks to prevent prompt injection escapes.
 
-const { defuse } = require('../untrusted');
+const { defuse } = require('../text-repair');
 
 const CLAIM_MAX = 300;
 const QUOTE_MAX = 2000;

@@ -8,7 +8,7 @@
 // - Server marks turn private when any of these readers are called.
 
 const { tool, evidenceRecord } = require('./agent-tools');
-const { defuse } = require('./untrusted');
+const { defuse } = require('./text-repair');
 
 function wrapUntrusted(obj) {
   if (obj === null || obj === undefined) return '';

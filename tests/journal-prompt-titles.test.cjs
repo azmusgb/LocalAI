@@ -14,7 +14,7 @@ const { RunLedger } = require('../app/run-ledger');
 const { createJournal } = require('../app/journal');
 const { createRuns } = require('../app/server/runs');
 const { runEntry } = require('../app/journal-recorders');
-const { titleFromText } = require('../app/prompt-title');
+const { titleFromText } = require('../app/text-repair');
 
 const INSTRUCTIONS = "You are the voice of a family's home hub on a Raspberry Pi. Answer the question in one to three short, plain sentences, using only the facts below. If the facts don't say, answer that the hub doesn't know.";
 const wrapped = q => `${INSTRUCTIONS}\n\nFacts:\nMovies drive: offline since 09:12.\nPlex playback: Nothing playing right now.\n\nQuestion: ${q}`;
@@ -56,7 +56,7 @@ test('a Past work entry is titled by the question, and its body does not repeat 
 });
 
 test('wrappedQuestion finds only a question that ends a prompt after other text', () => {
-  const { wrappedQuestion } = require('../app/prompt-title');
+  const { wrappedQuestion } = require('../app/text-repair');
   assert.equal(wrappedQuestion(wrapped(QUESTION)), QUESTION);
   assert.equal(wrappedQuestion(`Context here.\r\n\r\nquestion:   ${QUESTION}  `), QUESTION);
   for (const plain of [QUESTION, `Question: ${QUESTION}`, 'Question:\n\nQuestion:', `${INSTRUCTIONS}\n\nQuestion: ${QUESTION}\n\nThanks`, '', null, undefined, 42])
@@ -64,7 +64,7 @@ test('wrappedQuestion finds only a question that ends a prompt after other text'
 });
 
 test('wrappedQuestion takes linear time on long and pathological prompts', () => {
-  const { wrappedQuestion } = require('../app/prompt-title');
+  const { wrappedQuestion } = require('../app/text-repair');
   const inputs = ['\n \n'.repeat(17000), ' '.repeat(50000), `x${'\n \t\n'.repeat(12000)}question:${' '.repeat(20000)}`,
     `${'Facts. '.repeat(8000)}\n\n${'\n'.repeat(20000)}Question:${' \t'.repeat(10000)}`, `x\n\n${'question: '.repeat(5000)}`];
   for (const input of inputs) {

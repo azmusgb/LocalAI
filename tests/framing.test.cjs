@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnAppServer, stopChild, removeTree } = require('./spawn-server.cjs');
-const { HUB_FRAME_ORIGINS, FRAME_POLICY } = require('../app/server/framing');
+const { HUB_FRAME_ORIGINS, FRAME_POLICY } = require('../app/server/http');
 const framed = require('../app/public/framed');
 const askContext = require('../app/public/ask-context');
 

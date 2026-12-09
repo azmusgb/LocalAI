@@ -7,7 +7,7 @@
 // and a second pass finds nothing to change. Synchronous: the reads happen first, then one transaction writes.
 
 const { runEntry } = require('./journal-recorders');
-const { titleFromText, wrappedQuestion } = require('./prompt-title');
+const { titleFromText, wrappedQuestion } = require('./text-repair');
 
 const REPAIR_KEY = 'repair:journal-prompt-titles-v1';
 const BODY_MAX = 4000; // app/journal.js: a body at this length was cut

@@ -5,7 +5,7 @@
 // runs, voice answers, approval decisions and Local AI's own releases. record() is how callers write one: it never
 // throws, so a journal that fails never breaks the thing being recorded.
 
-const { titleFromText, wrappedQuestion } = require('./prompt-title');
+const { titleFromText, wrappedQuestion } = require('./text-repair');
 
 const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
 const str = v => (typeof v === 'string' ? v.trim() : '');

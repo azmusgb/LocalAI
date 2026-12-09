@@ -4,7 +4,7 @@
 // Moved from server.js unchanged (the server split: docs/superpowers/specs/2026-10-18-server-split-design.md). ctx holds
 // what this code uses from the rest of the server.
 const { stickyPrivate } = require('../model-router');
-const { wrappedQuestion } = require('../prompt-title');
+const { wrappedQuestion } = require('../text-repair');
 const { normalizedExecutionStatus } = require('../change-lifecycle');
 const { ACTIVE_STATUSES, allowedRunActions } = require('../run-ledger');
 function createRuns(ctx) {

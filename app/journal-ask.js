@@ -14,7 +14,7 @@
 // "Nothing found" and "could not be read" are different answers; only the first is NOTHING.
 
 const { ftsQuery } = require('./journal');
-const { defuse } = require('./untrusted');
+const { defuse } = require('./text-repair');
 const { TEXT_NUM_CTX, ANSWER_RESERVE, CHARS_PER_TOKEN } = require('./text-context');
 // The platform's phrase table (the kit, synced from appliance-ui): "{name} isn't answering".
 const { PHRASES } = require('./public/ui/needs.js');
