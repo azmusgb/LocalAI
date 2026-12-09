@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { plannerError, approvalTitle } = require('../app/plain-text.js');
+const { plannerError, approvalTitle } = require('../app/improve.js');
 
 test('a planner timeout reads as a sentence, without internal fields', () => {
   const m = plannerError({ aborted: true, timeoutMs: 600000, elapsedMs: 599974, name: 'Error', message: 'Engineering planner watchdog exceeded 600000 ms' });

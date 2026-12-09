@@ -1,6 +1,6 @@
 'use strict';
 
-const { defuse } = require('../untrusted');
+const { defuse } = require('../text-repair');
 const { createChatReaders } = require('../chat-readers');
 
 // Chat (/api/chat, /api/chat/stream), prompt construction and intent routing (/api/route).

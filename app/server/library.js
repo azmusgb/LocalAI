@@ -3,7 +3,7 @@
 // Activity and Library: the activity log, Library items, ☆ Keep, long answers kept whole, and which failed runs the
 // owner has seen. Moved from server.js unchanged (the server split: docs/superpowers/specs/2026-10-18-server-split-design.md).
 // ctx holds what this code uses from the rest of the server.
-const { titleFromText } = require('../prompt-title');
+const { titleFromText } = require('../text-repair');
 function createLibrary(ctx) {
   const { ACTIVITY_STORE, LIBRARY_STORE, cleanRunId, imageEngines, json, libraryThreads, nowIso, prependRecord, readBody, readState, runLedger, storage, storageError, writeState } = ctx;
   function activityStore() {

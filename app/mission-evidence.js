@@ -40,7 +40,7 @@ const FEATURES = [
   { id: 'chat', views: ['ask'], names: ['chat page', 'ask local ai'],
     sources: [{ path: 'app/public/index.html', anchor: 'ask' }, { path: SPECS + '2026-10-15-ask-local-ai-design.md' }, { path: 'app/text-context.js' }, { path: 'app/public/app.css', match: ['.chat-', '.ask-'] }] },
   { id: 'voice', views: [], names: ['voice', 'siri', 'apple watch', 'shortcut', 'shortcuts'],
-    sources: [{ path: 'app/voice.js' }, { path: 'app/voice-context.js' }, { path: 'docs/APPLE-WATCH.md' }] },
+    sources: [{ path: 'app/voice.js' }, { path: 'docs/APPLE-WATCH.md' }] },
 ];
 // Registry names that are ordinary words count only when the goal also talks about the app ("the Home page").
 const GENERIC = new Set(['home', 'work', 'inbox', 'memory', 'library', 'sources', 'models', 'files', 'chat', 'images', 'image', 'signals', 'backlog', 'shipped', 'health',

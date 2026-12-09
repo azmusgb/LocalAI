@@ -9,7 +9,7 @@
 // - This PC only: a turn that carries notes is routed with STAY, which makes it private and keeps the conversation
 //   private (app/model-router.js stickyPrivate).
 // Pure: the caller passes the reads; nothing here does I/O.
-const { defuse } = require('./untrusted');
+const { defuse } = require('./text-repair');
 
 const OPEN = '<<<UNTRUSTED_NOTES', CLOSE = 'UNTRUSTED_NOTES>>>';
 // D4: a fixed slice of the context, so the conversation is never squeezed out. Whole notes only.

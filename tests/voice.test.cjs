@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { classify, speakable, withBudget } = require('../app/voice');
-const { voiceFacts } = require('../app/voice-context');
+const { voiceFacts } = require('../app/voice');
 const { needsYouItems, needsYouSentence } = require('../app/glance');
 
 test('classify routes spoken questions by rules', () => {

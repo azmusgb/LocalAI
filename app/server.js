@@ -66,7 +66,7 @@ const libraryThreads = require('./library-threads');
 const { loadOllamaModelRuntime } = require('./model-runtime');
 const { createModelPulls } = require('./model-pulls');
 const imageEngines = require('./image-engines');
-const plainText = require('./plain-text');
+const plainText = require('./improve');
 const workshop = require('./workshop');
 if (String(process.env.LOCALAI_WORKSHOP_URL || '').trim() && !workshop.portalUrl()) console.warn('LOCALAI_WORKSHOP_URL is not an http(s) address on the home network (a private IP or a .local name); the Workshop display card shows it as not set up.');
 // Printer status through the display's read-only token, when LOCALAI_WORKSHOP_STATUS_TOKEN is set; started after listen.
@@ -99,14 +99,14 @@ const keyFileValues = () => { try { return fs.readdirSync(DATA_DIR).filter(f => 
 const coordinator = require('./model-coordinator').createCoordinator({ modelRouter, cloudModels, routingSetting, recordActivity: (...a) => recordActivity(...a), localModel: MODEL, secrets: keyFileValues });
 // The state collections and the HTTP helpers every area uses live in app/server/ (the server split, step 1).
 const { readState, writeState, prependRecord, RETENTION } = require('./server/stores').createStores({ storage, STATUS_STORE });
-const { json, storageError, text, readBody, fetchWithTimeout, sameOriginJson, allowedHosts, hostAllowed } = require('./server/http');
+const { json, storageError, text, readBody, fetchWithTimeout, sameOriginJson, allowedHosts, hostAllowed, setFramePolicy } = require('./server/http');
 const ALLOWED_HOSTS = allowedHosts(); // DNS-rebinding guard: the names this server answers to (server/http.js)
 // Phone notifications (Web Push): app/push.js sends, app/notify.js decides; docs/OPERATIONS.md › Notifications.
 const pushLib = require('./push');
 const notifyLib = require('./notify');
 const glance = require('./glance');
 const voice = require('./voice');
-const { voiceFacts } = require('./voice-context');
+const { voiceFacts } = voice;
 const weather = require('./weather');
 const notifier = notifyLib.createNotifier({
   storage, sendPush: pushLib.sendPush, sendHub: require('./hub-notify').createHubNotify(), vapid: pushLib.loadOrCreateVapid(storage),
@@ -187,11 +187,11 @@ const printLab = require('./print-lab').createPrintLab({
 // Sign-in (app/signin.js): who would be refused is listed on Health; the routes that run code, write files or approve
 // changes are refused without a device, and LOCALAI_SIGN_IN=required refuses the rest.
 // The Workshop display's key (X-LocalAI-Display-Key) signs it in for its feed only; host/workshop-display/set-key.sh sets it.
-const displayKey = require('./route-keys').createRouteKey({ dataDir: DATA_DIR, file: 'workshop-display-key.sha256', header: 'x-localai-display-key' });
+const displayKey = require('./signin').createRouteKey({ dataDir: DATA_DIR, file: 'workshop-display-key.sha256', header: 'x-localai-display-key' });
 // The display's Judge it sheet (app/display-lab.js): the phone's verdict request, queued from the display's key alone.
 const displayLab = require('./display-lab').createDisplayLab({ labStore: printLab, json, authorized: req => displayKey.authorized(req) });
-// Pi Hub's service key (X-LocalAI-Hub-Key, app/hub-key.js): the AI cards, and what the display's key opens, for Pi Hub.
-const hubKey = require('./hub-key');
+// Pi Hub's service key (X-LocalAI-Hub-Key, app/pi-hub.js): the AI cards, and what the display's key opens, for Pi Hub.
+const hubKey = require('./pi-hub');
 const signIn = require('./signin').createSignIn({ storage, signedIn: req => !!claudeChat.deviceFor(req) || claudeChat.macAuthorized(req) || isHostReq(req), routeKeys: {
   '/api/display/feed': req => displayKey.authorized(req),
   '/api/display/ai-cards': req => hubKey.authorized(req),
@@ -485,7 +485,6 @@ setInterval(() => researchReader.tick().catch(e => console.error(`${nowIso()} Re
 const factSuggestions = require('./fact-suggestions').createFactSuggestions({ storage, coordinator, runLocalModel, busyNow, makeId, recordActivity, json, readBody, now: clockNow, timeZone: () => voiceTimeZone(), enabled: process.env.LOCALAI_FACT_SUGGESTIONS !== 'off' });
 const { apiChat, apiChatStream, apiRoute, chatOnce } = require('./server/chat').createChat({ ANSWER_RESERVE, CHAT_MODEL_TIMEOUT_MS, CHAT_TOTAL_TIMEOUT_MS, MODEL, OLLAMA_URL, REASONING_HEARTBEAT_MS, THINKING_SETTINGS, coordinator, TEXT_KEEP_ALIVE, TEXT_NUM_CTX, aboutApplianceBlock, accessAddresses, activeRunControllers, capabilityPrompt, createChatExecution, factSuggestions, fitMessages, getCapabilitiesSnapshot, isAboutLocalAi, json, keepLongAnswer, modelFetch, modelFetchWithTimeout, projectNotes: projectId => storage.list(MEMORY_STORE, { projectId }), projectStore, readBody, recordActivity, recordTurnArtifact, runLedger, sanitizeMessages, searxSearch, selfChange, storageError, trackModelUsage: (...a) => modelUsageTracker.acquire(...a), waitForGpu: opts => modelUsageTracker.waitIfGpuReserved(opts), voiceFacts, voiceTimeZone: (...a) => voiceTimeZone(...a), piHub });
 const { apiAttention, apiDisplayAiCards, apiDisplayAlerts, apiDisplayApprovalDecide, apiDisplayApprovals, apiDisplayAsk, apiDisplayEvents, apiDisplayFeed, apiDisplayHeartbeat, apiDisplayNotify, apiDisplayPair, apiGlance, apiGlanceAsk, apiVoiceHome, apiWatchHeartbeat, voiceTimeZone } = require('./server/voice').createVoice({ APPROVALS_STORE, APP_VERSION, approvalStore, chatOnce, claudeChat, clockNow, displayAuthorized: req => displayKey.authorized(req), hubAuthorized: req => hubKey.authorized(req), displayMessages, displayPairing, featureAtLeast, fetchWithTimeout, getCapabilitiesSnapshot, glance, journalWriter, json, listenPort, materialsClient, needsThreads, needsYou, notifier, nowIso, piHub, printLab, readBody, recordActivity, runLedger, saveStore, searxSearch, startMissionRun, startPastWork, storage, storageError, text, voice, voiceFacts, watchdog, weather });
-const { setFramePolicy } = require('./server/framing');
 const server = http.createServer(async (req, res) => {
   setFramePolicy(res);
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);

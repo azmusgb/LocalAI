@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const PM = require('../app/project-memory');
-const { defuse } = require('../app/untrusted');
+const { defuse } = require('../app/text-repair');
 
 const note = (id, text, extra = {}) => ({ id, projectId: 'prj_a', category: 'note', text, pinned: false, createdAt: '2026-11-01T00:00:00.000Z', ...extra });
 

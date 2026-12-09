@@ -4,7 +4,7 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { cloudSafePath } = require('./model-coordinator');
-const { defuse } = require('./untrusted');
+const { defuse } = require('./text-repair');
 
 function evidenceRecord(source, text, extra = {}) {
   const id = 'E-' + createHash('sha256').update(source + '\n' + text).digest('hex').slice(0, 16);

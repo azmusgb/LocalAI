@@ -85,7 +85,7 @@ test('the hub key opens ai-cards, approvals, decide, ask, images/view and Pi Hub
 test('an empty LOCALAI_HUB_KEY_SHA256 refuses every key', () => {
   const saved = process.env.LOCALAI_HUB_KEY_SHA256;
   try {
-    const hubKey = require('../app/hub-key');
+    const hubKey = require('../app/pi-hub');
     process.env.LOCALAI_HUB_KEY_SHA256 = '';
     assert.equal(hubKey.authorized({ headers: { 'x-localai-hub-key': '' } }), false);
     assert.equal(hubKey.authorized({ headers: { 'x-localai-hub-key': 'k' } }), false);
