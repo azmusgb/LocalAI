@@ -34,7 +34,7 @@ const correctness = {
 
 export default [
   // app/public/ui is the appliance-ui kit's synced copy: generated, and checked by its own verify.mjs.
-  { ignores: ['node_modules/**', 'app/public/ui/**', 'tests/vendor/**', 'tests/visual/**', 'data/**', 'workspace/**', 'reports/**', 'releases/**', 'docs/blueprint/**',
+  { ignores: ['node_modules/**', 'app/public/ui/**', 'tests/vendor/**', 'tests/visual/**', 'data/**', 'workspace/**', 'reports/**', 'releases/**',
     // A seeded-bug repo the model evaluation copies out and runs as its own project; fixing its lint changes the test.
     'evals/local-models/claude-code/fixture-src/**'] },
   js.configs.recommended,
