@@ -142,6 +142,18 @@ test('--queue-release adds an installer report; a bad commit queues nothing', { 
   assert.equal(outboxOf(dir).length, 1);
 });
 
+test('--queue-release --monorepo-commit adds monorepo_commit; absent adds nothing; a malformed one queues nothing', { skip: !python, timeout: 30000 }, async () => {
+  const dir = home();
+  assert.equal((await runWith(dir, 'http://127.0.0.1:9', ['--queue-release', 'mac-watch', A, '0'])).status, 0);
+  assert.ok(!('monorepo_commit' in outboxOf(dir)[0]));
+  assert.equal((await runWith(dir, 'http://127.0.0.1:9', ['--queue-release', 'mac-watch', A, '0', '--monorepo-commit', B])).status, 0);
+  assert.equal(outboxOf(dir)[1].monorepo_commit, B);
+  for (const bad of [[], ['abc1234'], ['B'.repeat(40)]]) {
+    assert.equal((await runWith(dir, 'http://127.0.0.1:9', ['--queue-release', 'mac-watch', A, '0', '--monorepo-commit', ...bad])).status, 1);
+  }
+  assert.equal(outboxOf(dir).length, 2);
+});
+
 test('--queue-release print-lab is a lab-pull report', { skip: !python, timeout: 30000 }, async () => {
   const dir = home();
   assert.equal((await runWith(dir, 'http://127.0.0.1:9', ['--queue-release', 'print-lab', A, '1'])).status, 0);

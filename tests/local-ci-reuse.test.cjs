@@ -266,3 +266,16 @@ test('a dry run walks the reuse path: it skips the steps and says it reused; --f
   assert.match(fresh.stdout, /=== Unit and contract tests/);
   assert.doesNotMatch(fresh.stdout, /Reusing/);
 });
+
+test('a dry ship names the release branch it would move: origin/release by default, the env moves it, a bad value stops it', () => {
+  const dflt = dryRun({ LOCALAI_RELEASE_REMOTE: undefined, LOCALAI_RELEASE_BRANCH: undefined }, '--merge');
+  assert.equal(dflt.status, 0, dflt.stderr);
+  assert.match(dflt.stdout, /\(dry run\) would then move origin\/release\n/);
+  const moved = dryRun({ LOCALAI_RELEASE_REMOTE: 'home', LOCALAI_RELEASE_BRANCH: 'deploy/localai' }, '--merge');
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.match(moved.stdout, /\(dry run\) would then move home\/deploy\/localai\n/);
+  const bad = dryRun({ LOCALAI_RELEASE_BRANCH: '-evil' }, '--merge');
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /LOCALAI_RELEASE_BRANCH must be a non-empty name/);
+  assert.doesNotMatch(bad.stdout, /would/);
+});

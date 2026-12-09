@@ -54,7 +54,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { failingUnitTests, ciSummary, failureComment, retryComment,
-  releaseNoteAdvice, RELEASE_NOTE_MARKER, shipMergeArgs, shipNextStep, recheckOutcome, releaseDecision, RELEASE_BRANCH,
+  releaseNoteAdvice, RELEASE_NOTE_MARKER, shipMergeArgs, shipNextStep, recheckOutcome, releaseDecision, releaseTarget, releasePushArgs,
   mergedPrs, unshippedNote, prMode, reuseKey, shouldRecordGreen, addGreen, findGreen, reuseLine, reusedDescription,
   shardCount, suiteDurations, mergeShardResults, retryPlan, SOLO_SUITES } from './local-ci-lib.mjs';
 import { readJson, writeJsonAtomic, fileHash } from './local-ci-cache.mjs';
@@ -65,6 +65,8 @@ const DRY = process.env.LOCALAI_CI_DRY === '1' || args.includes('--dry');
 const fresh = args.includes('--fresh');
 const post = Boolean(pr) && !args.includes('--no-post') && !DRY;
 const ship = args.includes('--merge');
+let RELEASE;  // { remote, branch }: where ship fetches and moves the release branch (LOCALAI_RELEASE_REMOTE / _BRANCH)
+try { RELEASE = releaseTarget(process.env); } catch (e) { console.error(`local-ci: ${e.message}`); process.exit(2); }
 const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'localai-ci-'));
 const logFile = path.join(work, 'ci.log');
@@ -423,7 +425,7 @@ async function shipAfterGreen() {
     // Nothing to merge: release the tested main, unless main moved during the run (then it holds untested work).
     const latest = latestBase();
     if (!DRY && latest !== testedBase) { say(`Release not moved: ${baseRef} moved during the run (${testedBase.slice(0, 7)} → ${latest.slice(0, 7)}); run ship again.`); return false; }
-    if (DRY) { say(`(dry run) would move ${RELEASE_BRANCH} to ${baseRef}`); return true; }
+    if (DRY) { say(`(dry run) would move ${RELEASE.remote}/${RELEASE.branch} to ${baseRef}`); return true; }
     advanceRelease();
     return true;
   }
@@ -453,7 +455,11 @@ async function shipAfterGreen() {
     say(`--- Re-check against ${baseRef} @ ${latest.slice(0, 7)}: ok`);
     tested = latest;
   }
-  if (DRY) { say(`(dry run) would merge${pr ? `: gh ${shipMergeArgs(pr, sha).join(' ')}` : ' (no PR number, so nothing to merge)'}`); return true; }
+  if (DRY) {
+    say(`(dry run) would merge${pr ? `: gh ${shipMergeArgs(pr, sha).join(' ')}` : ' (no PR number, so nothing to merge)'}`);
+    say(`(dry run) would then move ${RELEASE.remote}/${RELEASE.branch}`);
+    return true;
+  }
   try { gh(...shipMergeArgs(pr, sha)); say(`Merged PR #${pr} (${sha.slice(0, 7)}).`); }
   catch (e) {
     // Merged on GitHub while this run tested it: release main if main is exactly what was tested (releaseDecision checks).
@@ -470,8 +476,8 @@ async function shipAfterGreen() {
 function noticeUnshipped() {
   if (DRY || baseRef !== 'main') return;
   try {
-    git('fetch', '-q', 'origin', RELEASE_BRANCH);
-    const merges = mergedPrs(git('log', '--first-parent', '--merges', '--format=%H %P|%s', `origin/${RELEASE_BRANCH}..${testedBase}`));
+    git('fetch', '-q', RELEASE.remote, RELEASE.branch);
+    const merges = mergedPrs(git('log', '--first-parent', '--merges', '--format=%H %P|%s', `${RELEASE.remote}/${RELEASE.branch}..${testedBase}`));
     for (const m of merges) {
       try { m.green = gh('api', `repos/{owner}/{repo}/commits/${m.head}/status`, '-q', '.statuses[]|select(.context=="local-ci")|.state').split('\n').includes('success'); }
       catch { m.green = true; }  // can't tell: say nothing about it
@@ -491,7 +497,7 @@ function advanceRelease() {
     const decision = releaseDecision({ base: baseRef, testedTree, mergedTree: git('rev-parse', `${merged}^{tree}`) });
     if (!decision.advance) { say(`Release not moved: ${decision.reason}.`); return; }
     // LOCALAI_SHIP lets the push past .githooks/pre-push, which refuses pushes to main and release otherwise.
-    execFileSync('git', ['push', '-q', 'origin', `${merged}:refs/heads/${RELEASE_BRANCH}`], { cwd: repoRoot, stdio: 'pipe', env: { ...process.env, LOCALAI_SHIP: '1' } });
+    execFileSync('git', releasePushArgs(RELEASE, merged), { cwd: repoRoot, stdio: 'pipe', env: { ...process.env, LOCALAI_SHIP: '1' } });
     say(`Release moved to ${merged.slice(0, 7)}; the host deploys it within about 5 minutes.`);
   } catch (e) { say(`Release not moved: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
 }

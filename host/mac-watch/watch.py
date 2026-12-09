@@ -42,6 +42,7 @@ MAIN_STATES = {"current", "behind", "unknown"}
 MAIN_PRS = 20  # PR numbers kept (the newest); the rest are counted in prs_more
 REPORT_MAX = 4096  # Pi Hub's MAX_BODY (hub/releases.py); MAC_WATCH_REPORT_MAX lowers it in tests
 SHA = re.compile(r"[0-9a-f]{7,40}")
+MONOREPO_SHA = re.compile(r"[0-9a-f]{40}")
 NOTICES = os.path.join(CHAT_DIR, "notice-outbox.json")
 NOTICE_MAX_AGE = 3600  # seconds a notice Pi Hub hasn't taken is still worth sending
 
@@ -176,7 +177,7 @@ def _parse_main(raw, commit):
     return out, None
 
 
-def queue_release(target, commit, dirty, message="", main=None):
+def queue_release(target, commit, dirty, message="", main=None, monorepo_commit=None):
     """An installer's (or lab pull's) report for Pi Hub, added to the outbox (sent by the next run). `main` is a
     checked --main (parse_main): it goes in the report, and when the checkout is behind, GitHub main is its `head`.
     Returns an error, or None."""
@@ -189,6 +190,10 @@ def queue_release(target, commit, dirty, message="", main=None):
               "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "dirty": dirty,
               "message": (message or (("running" if target == "print-lab" else "installed from") + " uncommitted changes"
                          if dirty else ""))[:200]}
+    if monorepo_commit is not None:
+        if not MONOREPO_SHA.fullmatch(monorepo_commit):
+            return "monorepo commit must be 40 lowercase hex characters"
+        report["monorepo_commit"] = monorepo_commit
     if main is not None:
         with_main = {**report, "main": main, **({"head": main["github_main"]} if main["state"] == "behind" else {})}
         size = len(json.dumps({k: v for k, v in with_main.items() if k != "target"}).encode())
@@ -299,7 +304,11 @@ def main():
         elif "--main" in rest:
             i = rest.index("--main")
             main, why = parse_main(rest[i + 1] if i + 1 < len(rest) else None, (commit or "").lower())
-        error = queue_release(target, commit, dirty == "1", main=main)
+        monorepo = None
+        if "--monorepo-commit" in rest:
+            i = rest.index("--monorepo-commit")
+            monorepo = rest[i + 1] if i + 1 < len(rest) else ""
+        error = queue_release(target, commit, dirty == "1", main=main, monorepo_commit=monorepo)
         if error:
             print(f"mac-watch: {error}; no release report", file=sys.stderr)
             return 1
