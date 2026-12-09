@@ -338,7 +338,34 @@ await check('both service reads failing (502): Home and Status say the check fai
   await page.context().close();
 });
 
-// (6) axe on the changed regions at phone width.
+// (6) Keep the fixed bottom nav free of iOS Safari detachment triggers (backdrop-filter and container-type on the fixed host).
+await check('mobile nav stays viewport-fixed at bottom without backdrop-filter or containment on the fixed host', async () => {
+  const page = await open(phone, '#home', { safe: { top: 47, bottom: 34, left: 0, right: 0 } });
+  await page.evaluate(() => { document.getElementById('home').style.minHeight = '2400px'; window.scrollTo(0, 600); });
+  await page.waitForTimeout(150);
+  const r = await page.evaluate(() => {
+    const nav = document.getElementById('uxMobileNav'), list = nav.querySelector('.ux-mobile-nav__list');
+    const ncs = getComputedStyle(nav), lcs = list ? getComputedStyle(list) : null, bcs = getComputedStyle(document.body);
+    const rect = nav.getBoundingClientRect();
+    return {
+      pos: ncs.position, bottom: ncs.bottom, width: rect.width, vw: innerWidth,
+      navBottom: rect.bottom, vh: innerHeight,
+      backdrop: ncs.backdropFilter, container: ncs.containerType,
+      listContainer: lcs?.containerType || null, bodyPadBottom: bcs.paddingBottom
+    };
+  });
+  assert.equal(r.pos, 'fixed');
+  assert.equal(r.bottom, '0px');
+  assert.ok(Math.abs(r.navBottom - r.vh) <= 1, `nav bottom ${r.navBottom} vs viewport ${r.vh}`);
+  assert.ok(Math.abs(r.width - r.vw) <= 1, `nav width ${r.width} vs viewport ${r.vw}`);
+  assert.equal(r.backdrop, 'none', 'fixed bottom nav must not inherit backdrop-filter');
+  assert.equal(r.container, 'normal', 'fixed bottom nav must not set container-type directly');
+  assert.equal(r.listContainer, 'inline-size', 'inner nav list keeps inline-size container queries');
+  assert.equal(r.bodyPadBottom, '0px', 'body does not duplicate bottom safe-area padding on phone');
+  await page.context().close();
+});
+
+// (7) axe on the changed regions at phone width.
 await check('axe: Home at 390 px, tab bar, header bar and page strip have no violations', async () => {
   const { addAxe } = await import('./axe-helper.mjs');
   const { fileURLToPath } = await import('node:url'); const { dirname, join } = await import('node:path');

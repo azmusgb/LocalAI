@@ -1105,17 +1105,16 @@ function revealActive(strip){
  let first=0;while(first<i&&right(bs[i])-left(bs[first])>room)first++;
  strip.scrollLeft=first?left(bs[first])-pad:0;
 }
-// A strip that overflows fades at the edge that has more tabs (CSS reads data-fade-start / data-fade-end).
 function fadeStrip(strip){const max=strip.scrollWidth-strip.clientWidth,x=strip.scrollLeft;strip.dataset.fadeStart=String(x>2);strip.dataset.fadeEnd=String(max-x>2)}
 function buildMobile(){
  if(q('#uxMobileNav'))return;
  const nav=document.createElement('nav');nav.id='uxMobileNav';nav.className='ux-mobile-nav';nav.setAttribute('aria-label','Primary navigation');
- DOMAINS.forEach(d=>{const b=document.createElement('button');b.type='button';b.dataset.domain=d.id;b.innerHTML='<b aria-hidden="true">'+icon(d.icon)+'</b><span>'+d.label+'</span>';b.addEventListener('click',()=>navigate(areaPages.get(d.id)||d.defaultView));nav.appendChild(b)});
+ const list=document.createElement('div');list.className='ux-mobile-nav__list';
+ DOMAINS.forEach(d=>{const b=document.createElement('button');b.type='button';b.dataset.domain=d.id;b.innerHTML='<b aria-hidden="true">'+icon(d.icon)+'</b><span>'+d.label+'</span>';b.addEventListener('click',()=>navigate(areaPages.get(d.id)||d.defaultView));list.appendChild(b)});
+ nav.appendChild(list);
  document.body.append(nav);
  window.LocalAIHome?.bindPhoneDock?.(nav);
 }
-// Page-open counter (D5): each page change is reported once, after a short pause, never the same page twice in a row.
-// Fire-and-forget: a failure is silent and never touches navigation. A tab reports as itself (its registry id).
 let openTimer=0,openLast='';
 function countOpen(view){
  if(openTimer||!REG.view(view))return;
