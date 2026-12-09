@@ -122,14 +122,26 @@ export function recheckOutcome({ base = 'main', conflict = false, failedSteps = 
 // commit, when that commit holds exactly the tree ship just tested. A commit pushed straight to main, or merged on
 // GitHub without ship, never reaches it. Returns whether to move release and, when not, why.
 export const RELEASE_BRANCH = 'release';
-// Where ship fetches and moves it: LOCALAI_RELEASE_REMOTE (default origin) and LOCALAI_RELEASE_BRANCH (default release).
-// After the one-repo move that is the `home` remote's deploy/localai. A set value that is empty, has whitespace or
-// starts with `-` throws: ship must never quietly fall back to another branch.
+// A plain git remote or branch name: no whitespace or control characters, no leading '-', and none of the ref syntax
+// (`:` `..` `~ ^ * ? [ \\`, a `refs/` prefix, `@{`, a trailing `/` `.` or `.lock`) that would turn it into another refspec.
+export function validRefName(v) {
+  if (typeof v !== 'string' || v.length === 0 || v.length > 200) return false;
+  if (![...v].every(c => c.charCodeAt(0) > 0x20 && c.charCodeAt(0) !== 0x7f && !':~^*?[\\'.includes(c))) return false;
+  return !/^-|^refs\/|\.\.|@\{|\/\/|[/.]$|\.lock$|^@$|(^|\/)\./.test(v);
+}
+// What ship pushes to move the release branch: the git argv (run with LOCALAI_SHIP=1) for a merge commit.
+export function releasePushArgs(target, merged) {
+  if (!/^[0-9a-f]{40}$/.test(String(merged))) throw new Error('release push needs the 40-hex merge commit');
+  return ['push', '-q', target.remote, `${merged}:refs/heads/${target.branch}`];
+}
+// Where ship fetches and moves the release branch: LOCALAI_RELEASE_REMOTE (default origin) and LOCALAI_RELEASE_BRANCH
+// (default release); after the one-repo move, the `home` remote's deploy/localai. A set value that fails validRefName
+// throws: ship must never quietly fall back to another branch.
 export function releaseTarget(env = {}) {
   const pick = (name, fallback) => {
     const v = env[name];
     if (v === undefined) return fallback;
-    if (typeof v !== 'string' || !/^[^\s-]\S*$/.test(v)) throw new Error(`${name} must be a non-empty name with no whitespace and no leading '-' (got ${JSON.stringify(v)})`);
+    if (typeof v !== 'string' || !validRefName(v)) throw new Error(`${name} must be a non-empty name with no whitespace and no leading '-' (got ${JSON.stringify(v)})`);
     return v;
   };
   return { remote: pick('LOCALAI_RELEASE_REMOTE', 'origin'), branch: pick('LOCALAI_RELEASE_BRANCH', RELEASE_BRANCH) };

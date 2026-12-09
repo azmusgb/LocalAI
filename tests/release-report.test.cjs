@@ -76,7 +76,7 @@ test('report omits monorepo_commit as null when not given', { skip: !pwsh && 'ne
 test('report rejects a malformed MonorepoCommit and queues nothing', { skip: !pwsh && 'needs pwsh' }, async () => {
   const dir = tmp(); const h = await hub([200]);
   try {
-    for (const bad of ['abc1234', 'A'.repeat(40), 'g'.repeat(40), B + 'b']) {
+    for (const bad of ['abc1234', 'A'.repeat(40), 'g'.repeat(40), B + 'b', B + '\n']) {
       const r = await run(['-Action', 'Queue', '-Commit', A, '-Result', 'deployed', '-MonorepoCommit', bad], { dir, url: h.url });
       assert.match(r.out, /MonorepoCommit must be 40 lowercase hex/, bad);
     }

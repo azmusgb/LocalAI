@@ -223,10 +223,18 @@ test('ship honours LOCALAI_RELEASE_BRANCH and LOCALAI_RELEASE_REMOTE', async () 
 
 test('a bad LOCALAI_RELEASE_REMOTE or LOCALAI_RELEASE_BRANCH fails loudly, never falls back', async () => {
   const { releaseTarget } = await lib();
-  for (const v of ['', ' ', 'a b', '-x', '--force', 'a\tb', 'a\nb']) {
+  for (const v of ['', ' ', 'a b', '-x', '--force', 'a\tb', 'a\nb', 'a:b', 'refs/heads/x', 'a..b', 'a~1', 'a^', 'a*', 'a?', 'a[b', 'a\\b', 'a\x01b', 'x.lock', 'x/', 'a@{b']) {
     assert.throws(() => releaseTarget({ LOCALAI_RELEASE_BRANCH: v }), /LOCALAI_RELEASE_BRANCH must be a non-empty name/, JSON.stringify(v));
     assert.throws(() => releaseTarget({ LOCALAI_RELEASE_REMOTE: v }), /LOCALAI_RELEASE_REMOTE must be a non-empty name/, JSON.stringify(v));
   }
+});
+
+test('ship pushes exactly <merge>:refs/heads/<branch> to the configured remote', async () => {
+  const { releaseTarget, releasePushArgs } = await lib();
+  const m = 'c'.repeat(40);
+  assert.deepEqual(releasePushArgs(releaseTarget({}), m), ['push', '-q', 'origin', `${m}:refs/heads/release`]);
+  assert.deepEqual(releasePushArgs(releaseTarget({ LOCALAI_RELEASE_REMOTE: 'home', LOCALAI_RELEASE_BRANCH: 'deploy/localai' }), m), ['push', '-q', 'home', `${m}:refs/heads/deploy/localai`]);
+  assert.throws(() => releasePushArgs(releaseTarget({}), 'main'), /40-hex/);
 });
 
 // A PR merged on GitHub without ship lands on main untested and never deploys; the next ship tests and releases it

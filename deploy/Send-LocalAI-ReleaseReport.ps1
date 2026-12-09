@@ -41,7 +41,7 @@ try {
     $items = @(Read-Outbox | Where-Object { $_ })
     if ($Action -eq 'Queue') {
         if ($Commit -notmatch '^[0-9a-f]{7,40}$' -or -not $Result) { throw 'A report needs a commit and a result.' }
-        if ($MonorepoCommit -and $MonorepoCommit -cnotmatch '^[0-9a-f]{40}$') { throw 'MonorepoCommit must be 40 lowercase hex characters.' }
+        if ($MonorepoCommit -and $MonorepoCommit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'MonorepoCommit must be 40 lowercase hex characters.' }
         $report = [ordered]@{ target = 'localai'; commit = $Commit; result = $Result; at = (Get-Date).ToUniversalTime().ToString('o')
                               monorepo_commit = $(if ($MonorepoCommit) { $MonorepoCommit } else { $null })
                               mechanism = 'safe-deploy'; message = $(if ($Message.Length -gt 200) { $Message.Substring(0, 200) } else { $Message }) }

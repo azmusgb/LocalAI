@@ -54,7 +54,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { failingUnitTests, ciSummary, failureComment, retryComment,
-  releaseNoteAdvice, RELEASE_NOTE_MARKER, shipMergeArgs, shipNextStep, recheckOutcome, releaseDecision, releaseTarget,
+  releaseNoteAdvice, RELEASE_NOTE_MARKER, shipMergeArgs, shipNextStep, recheckOutcome, releaseDecision, releaseTarget, releasePushArgs,
   mergedPrs, unshippedNote, prMode, reuseKey, shouldRecordGreen, addGreen, findGreen, reuseLine, reusedDescription,
   shardCount, suiteDurations, mergeShardResults, retryPlan, SOLO_SUITES } from './local-ci-lib.mjs';
 import { readJson, writeJsonAtomic, fileHash } from './local-ci-cache.mjs';
@@ -497,7 +497,7 @@ function advanceRelease() {
     const decision = releaseDecision({ base: baseRef, testedTree, mergedTree: git('rev-parse', `${merged}^{tree}`) });
     if (!decision.advance) { say(`Release not moved: ${decision.reason}.`); return; }
     // LOCALAI_SHIP lets the push past .githooks/pre-push, which refuses pushes to main and release otherwise.
-    execFileSync('git', ['push', '-q', RELEASE.remote, `${merged}:refs/heads/${RELEASE.branch}`], { cwd: repoRoot, stdio: 'pipe', env: { ...process.env, LOCALAI_SHIP: '1' } });
+    execFileSync('git', releasePushArgs(RELEASE, merged), { cwd: repoRoot, stdio: 'pipe', env: { ...process.env, LOCALAI_SHIP: '1' } });
     say(`Release moved to ${merged.slice(0, 7)}; the host deploys it within about 5 minutes.`);
   } catch (e) { say(`Release not moved: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
 }
